@@ -174,7 +174,7 @@ function showCardEditor(s, nav = {}) {   // nav.back: where to go when closed in
     try { const r = await api(`/stories/${s.id}/restart`, { method: "POST", body: { title: t.trim() } }); closeModal(); await showHome(); alert(`Created “${r.story.title}”. It is on the Home screen: open it to begin.` + (r.prompt_trimmed ? `\n\nThe story prompt was written from your imported text; its “Where the story stands” part was left out, so the copy does not start from where you ended. Read the rest under ✏️ Edit story.` : "") + (r.removed_characters.length ? `\n\nLeft out because the story introduced them later: ${r.removed_characters.join(", ")}.` : "")); }
     catch (err) { alert(err.message); $("cvRestart").disabled = false; }
   };
-  $("cvPack").onclick = () => { window.location = `/api/stories/${s.id}/pack?pictures=all`; };
+  $("cvPack").onclick = (e) => downloadPack(`/api/stories/${s.id}/pack?pictures=all`, e.target);
   $("cvBk").onclick = () => showBackups(s.id);
   // shown only for a story that has a kept save, or was imported (so one may still be made)
   api(`/stories/${s.id}/save-point`).then((r) => { const b = $("cvKeep"); if (b && (r.items.length || r.can || r.imported)) { b.classList.remove("hidden"); b.onclick = () => showSavePoints({ sid: s.id, title: s.title }); } }).catch(() => {});

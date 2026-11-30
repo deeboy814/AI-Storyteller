@@ -33,6 +33,11 @@ def _clip(v, n) -> str:
     return " ".join(str(v or "").split())[:n] if n < 200 else str(v or "").strip()[:n]
 
 
+def _ref(v) -> str:
+    """A beat's id, and the "after" that points at one: both are cleaned the same way, or a hand-written chain would break."""
+    return re.sub(r"[^a-z0-9_-]", "", str(v or "").lower())[:40]
+
+
 def clean_item(raw: dict, old: dict | None = None) -> dict:
     """One beat from untrusted input (the AI's list, the player's form, a package)."""
     old = old or {}
@@ -48,12 +53,12 @@ def clean_item(raw: dict, old: dict | None = None) -> dict:
         at = clock.parse_time(low)
         value = low if low in PARTS else clock.fmt(at) if at is not None else ""
         op, field = "=", field if value else ""
-    it = {"id": old.get("id") or raw.get("id") or uuid.uuid4().hex[:8], "title": _clip(raw.get("title", old.get("title", "")), 90),
+    it = {"id": old.get("id") or _ref(raw.get("id")) or uuid.uuid4().hex[:8], "title": _clip(raw.get("title", old.get("title", "")), 90),
           "text": _clip(raw.get("text", old.get("text", "")), 1500), "field": field, "op": op, "value": value,
           "source": old.get("source") or ("player" if raw.get("source") == "player" else "prompt"),
           "off": bool(raw.get("off", old.get("off", False))), "fired": old.get("fired"), "met": old.get("met"), "why": _clip(raw.get("why", old.get("why", "")), 80),
           "edited": bool(raw.get("edited", old.get("edited", False))),
-          "after": re.sub(r"[^a-z0-9]", "", str(raw.get("after", old.get("after", "")) or "").lower())[:12]}    # chain: only once that event has started
+          "after": _ref(raw.get("after", old.get("after", "")))}    # chain: only once that event has started
     return it
 
 

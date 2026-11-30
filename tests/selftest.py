@@ -6,7 +6,7 @@ It never touches your stories or settings and never calls an AI or a picture ser
   * any network connection other than the test's own is refused, and starting other programs is refused.
 
 What it checks: the code loads, every address the pages call exists on the server, saving, story turns, pictures and the picture bin,
-backups, the world clock, the picture draw sets and the "this is fine" story warnings.
+backups, the world clock, the picture draw sets, the "this is fine" story warnings, and that story packages carry no hidden data in pictures or videos.
 """
 import asyncio
 import io
@@ -63,7 +63,7 @@ if not str(pathlib.Path(store.DATA).resolve()).startswith(str(DATA)):
 
 from app import backup, beats, clock, images, main, providers, rules          # noqa: E402
 from fastapi.testclient import TestClient                                # noqa: E402
-from PIL import Image                                                    # noqa: E402
+from PIL import Image, ImageOps                                          # noqa: E402
 
 socket.socket.connect, socket.socket.connect_ex = _safe_connect, _safe_connect_ex
 subprocess.Popen.__init__ = _no_programs
@@ -789,12 +789,143 @@ def test_cards():
     check("the library list does not send whole cards to the page", all("card" not in x for x in call("GET", "/api/cast-library")))
 
 
+def _mp4_file():
+    """A tiny made-up MP4 (not a real film): the boxes a video has, with hidden text in the places makers use."""
+    def box(kind, body):
+        return (8 + len(body)).to_bytes(4, "big") + kind + body
+    dated = bytes(4) + b"\x11" * 8 + bytes(12)                 # version 0, made and changed dates, the rest
+    hidden = lambda kind: box(kind, b"ZZ-SECRET prompt workflow")
+    moov = box(b"moov", box(b"mvhd", dated) + box(b"trak", box(b"tkhd", dated) + box(b"mdia", box(b"mdhd", dated) + hidden(b"udta")) + hidden(b"meta"))
+               + hidden(b"udta") + hidden(b"meta") + hidden(b"uuid"))
+    return box(b"ftyp", b"isom" + bytes(4)) + hidden(b"free") + moov + box(b"mdat", b"FILM-DATA" * 20) + hidden(b"uuid") + hidden(b"zzzz") + b"ZZ-SEC"
+
+
+def _webm_file(open_ended=False):
+    """The same for WebM: tags (where ComfyUI writes), a title, a track name, an attached file."""
+    def el(ident, body):
+        return bytes.fromhex(ident) + b"\x01" + len(body).to_bytes(7, "big") + body
+    secret = b"ZZ-SECRET prompt workflow"
+    info = el("1549A966", el("BF", b"\x01\x02\x03\x04") + el("2AD7B1", b"\x0f\x42\x40") + el("7BA9", secret) + el("4D80", secret) + el("5741", secret))
+    tracks = el("1654AE6B", el("AE", el("D7", b"\x01") + el("536E", secret) + el("86", b"V_VP9")))
+    seek = el("114D9B74", el("4DBB", el("53AB", bytes.fromhex("1254C367")) + el("53AC", b"\x10")) + el("4DBB", el("53AB", bytes.fromhex("1549A966")) + el("53AC", b"\x20")))
+    film = el("E7", b"\x00") + el("A3", b"FILM-DATA" * 20)
+    cluster = bytes.fromhex("1F43B675") + b"\xff" + film if open_ended else el("1F43B675", film)
+    parts = seek + info + tracks + el("1254C367", secret) + el("1941A469", secret) + el("EC", secret) + cluster + el("1254C367", secret)
+    return el("1A45DFA3", el("4282", b"webm")) + el("18538067", parts) + b"ZZ-SECRET after the end"
+
+
+def test_pack_hidden():
+    """Story packages: nothing hidden inside pictures or videos goes along, and the player's own files stay as they are."""
+    from PIL import ImageCms, PngImagePlugin
+    from app import scrub
+    info = PngImagePlugin.PngInfo()
+    info.add_text("prompt", "ZZ-SECRET prompt")
+    info.add_itxt("workflow", "ZZ-SECRET workflow")
+    camera = Image.Exif()
+    camera[0x0112], camera[0x010E] = 6, "ZZ-SECRET camera"           # lying on its side, plus a description
+    camera = camera.tobytes()
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+    def made(fmt, moving=False, **kw):
+        ims = []
+        for i in range(3 if moving else 1):
+            im = Image.new("RGB", (60, 40), (i * 90, 40, 200 - i * 60))
+            im.paste((255, 255, 0), (0, 0, 12, 6 + i))
+            ims.append(im)
+        if moving:
+            kw.update(save_all=True, append_images=ims[1:], duration=[80, 120, 200], loop=0)
+        out = io.BytesIO()
+        ims[0].save(out, fmt, **kw)
+        return out.getvalue()
+
+    def look(data):
+        with Image.open(io.BytesIO(data)) as im:
+            frames = []
+            for i in range(getattr(im, "n_frames", 1)):
+                im.seek(i)
+                frames.append((ImageOps.exif_transpose(im).convert("RGBA").tobytes(), im.info.get("duration"), im.info.get("loop"), im.info.get("icc_profile")))
+            return frames
+
+    pictures = {"a PNG": made("PNG", pnginfo=info, exif=camera, icc_profile=icc), "an animated PNG": made("PNG", True, pnginfo=info),
+                "a photo (JPEG)": made("JPEG", exif=camera, icc_profile=icc, comment=b"ZZ-SECRET comment") + b"ZZ-SECRET after the end",
+                "a WebP": made("WEBP", exif=camera, xmp=b"ZZ-SECRET xmp", icc_profile=icc), "an animated WebP": made("WEBP", True, exif=camera, xmp=b"ZZ-SECRET xmp"),
+                "a GIF": made("GIF", True, comment=b"ZZ-SECRET comment") + b"ZZ-SECRET after the end"}
+    for what, data in pictures.items():
+        got = scrub.clean(data)
+        check(f"{what} loses its hidden data and looks and moves the same", b"ZZ-SECRET" not in got and look(got) == look(data), (b"ZZ-SECRET" in got, len(look(data)), len(look(got))))
+    mp4 = _mp4_file()
+    got = scrub.clean(mp4)
+    at = mp4.index(b"FILM-DATA")
+    check("an MP4 loses its hidden data and dates", b"ZZ-SEC" not in got and b"\x11" * 8 not in got, got[:200])
+    check("an MP4's film stays where it was, so it still plays", got[at:at + 180] == b"FILM-DATA" * 20 and len(got) == len(mp4) - len(b"ZZ-SEC"))
+    for open_ended in (False, True):
+        webm = _webm_file(open_ended)
+        got = scrub.clean(webm)
+        name = "a WebM whose clusters have no set length" if open_ended else "a WebM"
+        check(f"{name} loses its hidden data, and its film stays where it was", b"ZZ-SECRET" not in got and bytes.fromhex("1254C367") not in got
+              and got.index(b"FILM-DATA") == webm.index(b"FILM-DATA") and b"V_VP9" in got, got[:300])
+    broken = [b"", b"just some text", pictures["a PNG"][:50], mp4[:60], _webm_file()[:80], pictures["a WebP"][:40]]
+    refused = 0
+    for data in broken:
+        try:
+            scrub.clean(data)
+        except scrub.ScrubError:
+            refused += 1
+    check("a damaged or unknown file is refused, never passed on as it is", refused == len(broken), refused)
+
+    sid = new_story("Hidden data", "A quiet keep.")
+    folder = store.PORTRAITS / sid / "chars" / "mara"
+    folder.mkdir(parents=True, exist_ok=True)
+    files = {"normal-1.png": pictures["a PNG"], "moving.png": pictures["an animated PNG"], "photo.jpg": pictures["a photo (JPEG)"], "web.webp": pictures["an animated WebP"],
+             "gif.gif": pictures["a GIF"], "damaged.png": b"\x89PNG\r\n\x1a\nZZ-SECRET broken", "normal-1.mp4": mp4, "moving.webm": _webm_file()}
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    base = f"/portraits/{sid}/chars/mara/"
+    s = story(sid)
+    s["cast"] = [{"name": "Mara", "slug": "mara", "appearance": "adult woman", "bio": "", "events": [],
+                  "moods": {m: base + f for m, f in (("normal 1", "normal-1.png"), ("moving", "moving.png"), ("photo", "photo.jpg"), ("web", "web.webp"), ("gif", "gif.gif"), ("damaged", "damaged.png"))}}]
+    s["cover"] = base + "normal-1.png"
+    store.save_story(s)
+    store._write(main.VIDEO_INDEX, {base + "normal-1.png": base + "normal-1.mp4", base + "moving.png": base + "moving.webm"})
+    for webp in (0, 1):
+        how = "with WebP ticked" if webp else "without WebP"
+        r = client.get(f"/api/stories/{sid}/pack?pictures=all&webp={webp}")
+        z = zipfile.ZipFile(io.BytesIO(r.content))
+        media = {n: z.read(n) for n in z.namelist() if n != "story.json"}
+        dirty = [n for n, d in media.items() if b"ZZ-SEC" in d]
+        check(f"package {how}: no picture or video carries hidden data", len(media) >= 8 and not dirty, (dirty, list(media)))
+        check(f"package {how}: the file that could not be cleaned is left out, and the player is told",
+              not any("damaged" in n for n in media) and r.headers.get("x-pack-left-out") == "1" and "damaged" in r.headers.get("x-pack-left-out-files", ""), dict(r.headers))
+        meta = json.loads(z.read("story.json"))
+        moods = meta["cast"][0]["moods"]
+        moving = [len(look(media[moods[m]])) for m in ("moving", "web", "gif")]
+        check(f"package {how}: moving pictures still move", moving == [3, 3, 3], moving)
+        check(f"package {how}: the videos are still there, with their pictures", len(meta["videos"]) == 3 and all(v["file"] in media and v["for"] in media for v in meta["videos"]), meta["videos"])
+        back = client.post("/api/stories/import-pack", content=r.content).json()
+        got = back["cast"][0]["moods"]
+        check(f"package {how}: it imports with its pictures and videos", set(got) == {"normal 1", "moving", "photo", "web", "gif"}
+              and all(file_of(u) for u in got.values()) and sum(k.startswith(f"/portraits/{back['id']}/") for k in main._video_index()) == 3, got)
+    changed = [n for n, d in files.items() if (folder / n).read_bytes() != d]
+    check("making a package leaves your own files as they were", not changed, changed)
+
+    chain = [{"id": "Intro-letter_1", "title": "The letter", "text": "a", "field": "next"},
+             {"id": "intro-letter-2", "title": "The reply", "text": "b", "after": "Intro-letter_1"}]
+    pack = io.BytesIO()
+    with zipfile.ZipFile(pack, "w") as z:
+        z.writestr("story.json", json.dumps({"format": "storyteller-pack-2", "title": "Chain", "base_prompt": "p", "beats": {"items": chain}, "cast": []}))
+    s = client.post("/api/stories/import-pack", content=pack.getvalue()).json()
+    first, second = s["beats"]["items"]
+    check("hand-written beat ids with hyphens keep their chain", second["after"] == first["id"] and first["id"] == "intro-letter_1", (first["id"], second["after"]))
+    first["fired"] = 1
+    check("and the second event becomes due after the first", beats.is_due(s, second, 2), second)
+
+
 TESTS = [("The code", test_code), ("Page and server match", test_page_calls), ("Saving", test_saving), ("Story turns", test_turns),
          ("Pictures and the picture bin", test_pictures), ("Backups", test_backups), ("World clock", test_clock),
          ("Draw sets", test_draw_sets), ("Story warnings", test_warnings), ("Local models' window", test_local_models),
          ("Claude's reply limit", test_reply_limit),
          ("Time-of-day story events", test_clock_events), ("Keeping the picture maker running", test_picture_maker),
-         ("Character cards", test_cards)]
+         ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden)]
 
 
 def run() -> int:
