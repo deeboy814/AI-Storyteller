@@ -11,6 +11,8 @@ async function api(path, opts = {}) {
   });
   if (!r.ok) { let t = (await r.text()) || r.statusText; try { t = JSON.parse(t).detail || t; } catch (e) { /* plain text */ } try { (window.__bugErr = window.__bugErr || []).push({ kind: "api", t: Date.now(), message: `${opts.method || "GET"} ${path.split("?")[0]} -> ${r.status}: ${String(t).slice(0, 160)}` }); } catch (e) { /* ignore */ } throw new Error(t); }
   const data = await r.json();
+  const swapped = r.headers.get("x-picture-replaced");  // a picture took another's place: show both side by side
+  if (swapped && window.offerCompare) offerCompare(swapped);
   const binned = r.headers.get("x-picture-bin");     // something was removed and is in the picture bin: offer Undo
   if (binned && window.noteBinned) setTimeout(() => noteBinned(binned), 0);
   return data;
@@ -78,6 +80,11 @@ function stripState(t) { t = t.replace(/<(items|sheet)>[\s\S]*?(<\/\1>|$)/gi, ""
 // Token readout under the latest reply. Claude reports cached vs new prompt tokens. Ollama reports the prompt size and
 // how long it took to read: a fast read on a long prompt means its cached copy was reused.
 const fmtN = (n) => (n || 0).toLocaleString();
+// A reply the length limit stopped is saved as it is, so say so under it (this stays after a reload), with a way to carry on.
+function cutLine(u) {
+  if (!u || !u.cut) return "";
+  return `<div class="cutnote">✂ This reply stopped at the length limit, so it may be unfinished.${u.thinking ? ` ${fmtN(u.thinking)} of its ${fmtN(u.output)} tokens went on hidden thinking.` : ""} <button class="cutgo" title="Ask the narrator to carry on exactly where it stopped">Continue it</button><span>If this keeps happening, raise Longest reply in ⚙ Settings → Story &amp; narration.</span></div>`;
+}
 function usageLine(u) {
   if (!u || !Object.keys(u).length) return "";
   const prompt = "cache_read" in u
@@ -117,10 +124,11 @@ function renderNarrative(streamText = null, scroll = "bottom") {   // scroll: "b
   story.turns.forEach((t, i) => {
     portraitSeed = i; portraitCount = 0;
     const sw = (story.art || {}).scene_where, sc = t.role === "user" ? "" : sceneHtml(t, i);
-    const chk = t.role === "assistant" && i === lastAi && t.check && (t.check.issues || []).length
-      ? `<div class="rulechk">⚠ <b>Possible rule slips</b><ul>${t.check.issues.map((x) => `<li>${esc(x)}</li>`).join("")}</ul><button class="rcfix">Fix this reply</button> <button class="rcok">Ignore</button></div>` : "";
+    const chk = (t.role === "assistant" && i === lastAi && t.check && (t.check.issues || []).length
+      ? `<div class="rulechk">⚠ <b>Possible rule slips</b><ul>${t.check.issues.map((x, n) => `<li><span>${esc(x)}</span> <button class="rcfine" data-n="${n}" title="Stop warning about this in this story">This is fine</button></li>`).join("")}</ul><button class="rcfix">Fix this reply</button> <button class="rcok" title="Hide these for now; they can be reported again">Ignore</button></div>` : "")
+      + (t.role === "assistant" && i === lastAi && justOk && justOk.sid === story.id ? `<div class="rulechk done">✓ This story will no longer show that warning. <button class="rcundo">Undo</button></div>` : "");
     const tidy = t.role === "assistant" && (t.tidied || []).length ? `<div class="tidynote" title="The app tidied this reply. The original wording is kept in the turn's data.">✓ Tidied: ${t.tidied.map(esc).join("; ")}</div>` : "";
-    const inner = t.role === "user" ? `<div class="player">${md(t.text)}${t.roll ? `<div class="rolltag" title="Rolled by the app: d20 + (stat − 5) against the difficulty. The narrator must narrate this outcome.">🎲 ${esc(rollText(t.roll))}</div>` : ""}${(t.cmds || []).length && !Object.values(CMD_LABEL).includes(t.text) ? `<div class="cmdtags">${t.cmds.map((c) => esc(CMD_LABEL[c] || c)).join(" · ")}</div>` : ""}</div>` : (sw === "banner_top" ? sc + md(t.text) : md(t.text) + sc) + (i === lastAi ? usageLine(t.usage) : "") + tidy + chk;
+    const inner = t.role === "user" ? `<div class="player">${FRAME_LABEL[t.frame] ? `<span class="frametag" title="Sent as ${FRAME_LABEL[t.frame]}">${FRAME_LABEL[t.frame]}</span>` : ""}${md(t.text)}${t.roll ? `<div class="rolltag" title="Rolled by the app: d20 + (stat − 5) against the difficulty. The narrator must narrate this outcome.">🎲 ${esc(rollText(t.roll))}</div>` : ""}${(t.cmds || []).length && !Object.values(CMD_LABEL).includes(t.text) ? `<div class="cmdtags">${t.cmds.map((c) => esc(CMD_LABEL[c] || c)).join(" · ")}</div>` : ""}</div>` : (sw === "banner_top" ? sc + md(t.text) : md(t.text) + sc) + (i === lastAi ? usageLine(t.usage) + cutLine(t.usage) : "") + tidy + chk;
     html += `<div class="turn ${t.role}${t.bookmark ? " bm" : ""}" data-i="${i}">${t.bookmark ? `<div class="bmlabel">★ ${esc(t.bookmark)}</div>` : ""}${inner}${turnBar(t, i, lastAi)}</div>`;
   });
   portraitSeed = story.turns.length; portraitCount = 0;
@@ -181,9 +189,25 @@ function renderSidebar() {
   el.querySelectorAll(".unEdit").forEach((a) => a.onclick = (e) => { e.preventDefault(); showPlayer("Notes"); });
   el.querySelectorAll(".nowscbtn button").forEach((b) => b.onclick = async () => {   // the scene picture's own buttons (same as under a reply)
     const turn = +b.dataset.turn, im = story.turns[turn] && (story.turns[turn].images || [])[+b.dataset.img]; if (!im) return;
-    if (b.dataset.act === "redraw") illustrate(turn, im.scene);
+    if (b.dataset.act === "redraw") {
+      const id = story.id, had = new Set(scenePictures().map((x) => x.im.url));
+      await illustrate(turn, im.scene);
+      const made = story && story.id === id && scenePictures().find((x) => !had.has(x.im.url));
+      if (made) { viewScenePicture(made.im.url); renderSidebar(); }      // show what was just drawn, even when redrawing an older scene
+    }
     else if (b.dataset.act === "save") showSaveAsPortrait(im.url);
-    else if (b.dataset.act === "del" && confirm("Delete this picture?")) { story = await api(`/stories/${story.id}/images?url=${encodeURIComponent(im.url)}`, { method: "DELETE" }); renderAll(); }
+    else if (b.dataset.act === "del" && confirm("Delete this picture?")) {
+      const list = scenePictures(), at = list.findIndex((x) => x.im.url === im.url), next = list[at + 1] || list[at - 1];
+      const rest = await api(`/stories/${story.id}/images?url=${encodeURIComponent(im.url)}`, { method: "DELETE" });
+      story = rest; if (next) viewScenePicture(next.im.url); renderAll();       // stay at the same place in the pictures
+    }
+  });
+  el.querySelectorAll(".scnav button").forEach((b) => b.onclick = () => {      // look back through older scene pictures
+    const sc = shownScenePicture(), list = scenePictures(); if (!sc) return;
+    const to = b.dataset.scn === "latest" ? list.length - 1 : sc.at + (b.dataset.scn === "older" ? -1 : 1);
+    if (!list[to]) return;
+    viewScenePicture(list[to].im.url); renderSidebar();
+    const again = el.querySelector(`.scnav button[data-scn="${b.dataset.scn}"]:not([disabled])`); if (again) again.focus({ preventScroll: true });
   });
   el.querySelectorAll(".nowlivebtn button").forEach((b) => b.onclick = async () => {      // the live Right now picture: draw it again, or keep it for the character
     if (b.dataset.nowact === "save") return showSaveNowPicture();
@@ -219,6 +243,7 @@ function renderReplies(loading = false, err = "") {
   box.innerHTML = `<div class="rhead"><span>${start ? "Suggested first moves: pick one to edit it, then send" : "Pick one to edit it, then send"}</span><span>${start ? "" : '<button id="rAgain">↻ New options</button> '}<button id="rClose">×</button></span></div>` +
     ro.options.map((o, i) => `<button class="ropt" data-i="${i}"><b>${i + 1}.</b><span>${inlineMd(o)}</span></button>`).join("");
   box.querySelectorAll(".ropt").forEach((b) => b.onclick = () => {
+    setFrame("");       // a suggested move is already written out in full
     const t = $("input"); t.value = ro.options[+b.dataset.i]; autosize(); t.focus(); t.setSelectionRange(t.value.length, t.value.length);
     if (start) { startOptsHidden[story.id] = true; renderReplies(); return; }
     ro.for = -1; renderReplies();   // picked: the options go away; they come back, regenerated, when you next scroll to the bottom
@@ -314,6 +339,7 @@ function setBusy(b) {
   for (const id of ["btnSend", "btnUndo", "btnRetry", "btnIllustrate", "input"]) $(id).disabled = b || !story;
   if ($("btnRedo")) { $("btnRedo").disabled = b || !story || !story.undone; $("btnRedo").classList.toggle("hidden", !(story && story.undone)); }
   $("btnSend").textContent = b ? "…" : "Send";
+  loadFrame();
 }
 
 // ---------- playing a turn ----------
@@ -324,10 +350,31 @@ const CMD_LABEL = { continue: "▶ Continue", fight: "⚔ Continue the fight", a
 let wmode = "";
 const wmodeKeep = () => { try { return localStorage.getItem("wmodeKeep") === "1"; } catch (e) { return false; } };
 const WMODE_HINT = { improvise: "Improvise: type a direction (or nothing) and the narrator also writes your character…", ooc: "Out of character: ask the narrator something; the story does not move…" };
+// Do / Say / Story: how a move typed in the box is meant. Off = sent as typed. It stays on until tapped off, and each story remembers its own on this device.
+const FRAME_LABEL = { do: "Do", say: "Say", story: "Story" };
+const FRAME_HINT = { do: "Do: what does your character try to do?", say: "Say: what does your character say out loud?", story: "Story: write what happens next…" };
+let frame = "";
+function showFrame() {
+  const off = wmode === "ooc" || wmode === "improvise";       // those modes say what the move is themselves
+  const sw = $("frameSw");
+  if (sw) { sw.classList.toggle("off", off); sw.querySelectorAll("button").forEach((b) => { const on = b.dataset.frame === frame && !off; b.classList.toggle("armed", on); b.setAttribute("aria-pressed", on); b.disabled = off || busy || !story; }); }
+  const i = $("input"); if (i) i.placeholder = WMODE_HINT[wmode] || FRAME_HINT[frame] || "What do you do?";
+}
+function setFrame(f, remember = true) {
+  frame = FRAME_LABEL[f] ? f : "";
+  if (remember && story) { try { if (frame) localStorage.setItem("frame:" + story.id, frame); else localStorage.removeItem("frame:" + story.id); } catch (e) { /* not saved */ } }
+  showFrame();
+}
+let frameFor = null;      // the story whose remembered choice is loaded
+function loadFrame() {
+  if (story && story.id !== frameFor) { frameFor = story.id; let f = ""; try { f = localStorage.getItem("frame:" + story.id) || ""; } catch (e) { /* none saved */ } setFrame(f, false); }
+  else showFrame();
+}
+const sendTyped = () => send($("input").value, undefined, false, "", false, [], {}, null, frame);
 function setWmode(m) {
   wmode = m || "";
   document.querySelectorAll("[data-wm]").forEach((b) => b.classList.toggle("armed", b.dataset.wm === wmode));
-  const i = $("input"); if (i) i.placeholder = WMODE_HINT[wmode] || "What do you do?";
+  showFrame();
   const q = $("btnQuick"); if (q) q.classList.toggle("armed", !!wmode || armed);
 }
 let armed = false, armedFor = "";
@@ -335,9 +382,9 @@ const cmdKeep = () => { try { return localStorage.getItem("adultKeep") === "1"; 
 function setArmed(on) { armed = !!on && !!(story && story.nsfw); armedFor = armed ? story.id : ""; document.querySelectorAll("[data-cmd='adult']").forEach((b) => b.classList.toggle("armed", armed)); const i = $("btnQuick"); if (i) i.classList.toggle("armed", armed); }
 function sendCommand(cmd, opts = {}) {
   const typed = $("input").value.trim();
-  send(typed || CMD_LABEL[cmd], undefined, false, "", false, [cmd], opts);
+  send(typed || CMD_LABEL[cmd], undefined, false, "", false, [cmd], opts, null, typed ? frame : "");
 }
-async function send(text, override, forceBudget = false, note = "", redraw = false, cmds = [], cmdOpts = {}, roll = null) {
+async function send(text, override, forceBudget = false, note = "", redraw = false, cmds = [], cmdOpts = {}, roll = null, how = "") {
   text = (text || "").trim();
   if (!text && wmode && !busy && story) text = CMD_LABEL[wmode];       // improvise with nothing typed: just let the narrator go
   if (!text || busy || !story) return;
@@ -345,19 +392,21 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
   if (!cmdKeep()) setArmed(false);
   if (wmode && !cmds.includes(wmode)) cmds = [...cmds, wmode];          // the writing mode goes with this move
   if (!wmodeKeep()) setWmode("");
+  if (cmds.some((c) => c === "continue" || c === "improvise" || c === "ooc")) how = "";       // the server drops it too
   const own = story.models && story.models.story;   // the story's own choice is used by the server; the header menu only matters for older stories
   const [provider, model] = override ? override.split("|") : own ? [undefined, undefined] : ($("modelSelect").value || "|").split("|");
   $("input").value = ""; autosize();
   if (window.matchMedia("(pointer: coarse)").matches) $("input").blur();   // phone: close the keyboard now so it stays closed while the reply is written
   setBusy(true); renderChips();
   // optimistic display of the player's line + streaming reply
-  story.turns.push({ role: "user", text, ...(cmds.length ? { cmds, cmd_opts: cmdOpts } : {}), ...(roll ? { roll } : {}) });
+  justOk = null;
+  story.turns.push({ role: "user", text, ...(how ? { frame: how } : {}), ...(cmds.length ? { cmds, cmd_opts: cmdOpts } : {}), ...(roll ? { roll } : {}) });
   let acc = "", failed = null, srvNote = "";
   renderNarrative("", "anchor"); genStatus("writing", 0);
   try {
     const r = await fetch(`/api/stories/${story.id}/turn`, {
       method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text, provider, model, force_budget: forceBudget, note, cmds, cmd_opts: cmdOpts, roll }),
+      body: JSON.stringify({ text, provider, model, force_budget: forceBudget, note, cmds, cmd_opts: cmdOpts, roll, frame: how }),
     });
     if (!r.ok) throw new Error(await r.text());
     const reader = r.body.getReader(), dec = new TextDecoder();
@@ -401,7 +450,7 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
   if (!failed && story.auto_replies) fetchReplies(false);
   if (!failed && story.rule_check) watchRuleCheck(story.turns.length - 1);
   refreshBudget();
-  if (failed && failed.startsWith("BUDGET:") && confirm(failed.slice(8) + "\n\nSend anyway, this once?")) { $("input").value = ""; return send(text, override, true, note, redraw); }
+  if (failed && failed.startsWith("BUDGET:") && confirm(failed.slice(8) + "\n\nSend anyway, this once?")) { $("input").value = ""; return send(text, override, true, note, redraw, cmds, cmdOpts, roll, how); }
   if (window.matchMedia("(pointer: coarse)").matches) { if (document.activeElement === $("input")) $("input").blur(); }
   else $("input").focus();   // on a phone, focusing here would pop the keyboard up over the story the moment it finishes writing
 }
@@ -415,9 +464,25 @@ async function watchRuleCheck(i) {
     if ((r.issues || []).length) renderNarrativeKeepScroll();
   } catch (e) { /* the check is optional */ }
 }
-$("narrative").addEventListener("click", (e) => {
+let justOk = null;      // the warning just marked "this is fine", so it can be undone on the spot
+async function checkOk(method, path, body) {
+  try { story = await api(`/stories/${story.id}/checks/ok${path}`, { method, ...(body ? { body } : {}) }); return true; }
+  catch (e) { alert(e.message); return false; }
+}
+$("narrative").addEventListener("click", async (e) => {
   const b = e.target.closest(".rulechk button"); if (!b || busy || !story) return;
+  if (b.classList.contains("rcundo")) { const was = justOk; if (was && await checkOk("DELETE", `?key=${encodeURIComponent(was.key)}`)) { justOk = null; renderNarrativeKeepScroll(); } return; }
   const t = story.turns[story.turns.length - 1]; if (!t || !t.check) return;
+  if (b.classList.contains("rcfine")) {
+    const text = t.check.issues[+b.dataset.n]; if (!text) return;
+    b.disabled = true;
+    const before = new Set((story.check_ok || []).map((x) => x.key));
+    if (await checkOk("POST", "", { text })) {
+      const made = (story.check_ok || []).find((x) => !before.has(x.key)) || (story.check_ok || [])[story.check_ok.length - 1];
+      justOk = { sid: story.id, key: made.key }; renderNarrativeKeepScroll();
+    }
+    return;
+  }
   if (b.classList.contains("rcok")) { t.check.issues = []; renderNarrativeKeepScroll(); return; }
   retryTurn(undefined, "Fix these slips of the story's rules, and keep everything else about the reply: " + t.check.issues.join(" "));
 });
@@ -439,6 +504,7 @@ async function undo() {
   const last = [...story.turns].reverse().find((t) => t.role === "user");
   story = await api(`/stories/${story.id}/undo`, { method: "POST" });
   renderAll();
+  if (last) setFrame(last.frame || "");
   return last ? last.text : null;
 }
 
@@ -529,6 +595,7 @@ function showImport(list, opts = {}) {
     <label>Which AI does the work (the summary, the story prompt when you give none, and the character cards)?</label><select id="iModel" style="width:100%">${modelOpts}</select>
     <label class="chk top"><input type="checkbox" id="iCards"><span><b>Build the character cards from this save</b><span class="hint">The AI helper reads your save and fills in a card for each named character: how they look, their personality, a short bio, other names, and their key events (first meeting, relationship changes, important moments). Characters the story already has only get their empty fields filled. This takes one AI call per character, so it can take a few minutes.</span></span></label>
     <label class="chk top"><input type="checkbox" id="iNsfw"><span><b>This save has adult content</b><span class="hint">Turns on this story's adult content setting and tells the AI helper to carry sexual and violent events over exactly as the save states them, without censoring or leaving them out (in the summary, the character cards and their key events). Everyone in the story must be an adult. Some AI models refuse adult text: if one declines, pick another above.</span></span></label>
+    <label class="chk top"><input type="checkbox" id="iKeep" checked><span><b>Keep a copy of this save</b><span class="hint">Once the import has finished, a copy of the result (memory, side panel, characters, outfits, pictures) is kept under 💾 Kept saves on Home. You can start new stories from it later without any AI work, so you don't pay to import it again. It takes only disk space.</span></span></label>
     <div id="iProg" class="hint"></div>
     <div class="actions sticky"><button id="mClose">Cancel</button><button class="primary" id="mGo">Import &amp; open</button></div>`);
   const setMode = (m) => {
@@ -542,7 +609,7 @@ function showImport(list, opts = {}) {
   $("iFile").onchange = async (e) => { const f = e.target.files[0]; if (f) { $("iFull").value = await f.text(); count(); } };
   $("mClose").onclick = () => { closeModal(); };
   $("mGo").onclick = async () => {
-    const base = { title: $("iTitle").value, source_story_id: $("iSource").value || null, base_prompt: $("iPrompt").value, avatar: { name: $("iName").value }, status_panel: $("iPanel").value, into_story_id: opts.into || null, build_cards: $("iCards").checked, nsfw: $("iNsfw").checked };
+    const base = { title: $("iTitle").value, source_story_id: $("iSource").value || null, base_prompt: $("iPrompt").value, avatar: { name: $("iName").value }, status_panel: $("iPanel").value, into_story_id: opts.into || null, build_cards: $("iCards").checked, nsfw: $("iNsfw").checked, keep_save: $("iKeep").checked };
     const btn = $("mGo"); btn.disabled = true;
     try {
       let r, redo = null;
@@ -753,7 +820,7 @@ async function showSettings(tab = "AI", opts = {}) {
       <h3>Claude's thinking</h3>
       <div class="grid2">${field("Thinking", '<select id="sThink"><option value="off">Lowest available</option><option value="on">On (more tokens)</option></select>', "Extra private reasoning before replying. Costs output tokens.")}
         ${field("Effort", '<select id="sEffort"><option value="low">Low (recommended)</option><option value="medium">Medium</option><option value="high">High</option></select>', "Low keeps hidden thinking short.")}
-        ${field("Room for hidden thinking", `<input id="sHead" type="number" min="0" step="512" value="${config.thinking_headroom ?? 4096}">`, "tokens added to the reply limit so thinking can't cut a reply short; only used tokens are billed.")}</div>
+        ${field("Room for hidden thinking", `<input id="sHead" type="number" min="0" step="512" value="${config.thinking_headroom ?? 4096}">`, "Tokens added to the reply limit so hidden thinking can't cut a reply short. Used when Thinking is On, and for story replies from models whose lowest setting can still think (such as Claude Sonnet 5.5); there a long reply may also run past Longest reply by up to this much. Only used tokens are billed. 0 keeps Longest reply a strict limit.")}</div>
       <h3>Providers</h3>
       <div class="hint">Connections to AI services. API keys can also be pasted in the AI chooser. Add any OpenAI-compatible service (OpenRouter, LM Studio, DeepSeek…).</div>
       <details class="fold"><summary>Show provider settings (${config.providers.length})</summary><div id="provs">${config.providers.map(provHtml).join("")}</div>
@@ -839,16 +906,17 @@ async function showSettings(tab = "AI", opts = {}) {
       <div class="hint">Both are off by default and work independently.</div>
       <label class="chk top"><input type="checkbox" id="sAvLib" ${config.avatar_library ? "checked" : ""}><span><b>Avatar library</b><span class="hint">Create several player avatars (a sheet and a picture each) and reuse them in any story. Each story uses exactly one, as its own copy. Adds a 🧑 Avatars button on the Home screen and a library row in Player → Avatar.</span></span></label>
       <h3>Back up everything</h3>
-      <div class="hint">One .zip with all your stories, character pictures, scene pictures, avatars, usage log and settings. Your per-story backups (📝 Story → 🧠 Memory → Backups) protect against bad edits; this protects against a lost or broken disk, so keep a copy on another drive.</div>
+      <div class="hint">All your stories, character pictures, scene pictures, videos, avatars, character and species libraries, usage log and settings. <b>Download a backup</b> makes one complete .zip. Backups <b>saved to the backup folder</b> store each file once: after the first, only new or changed files take new space, and every backup can still restore everything. Your per-story backups (📝 Story → 🧠 Memory → Backups) protect against bad edits; this protects against a lost or broken disk, so keep a copy on another drive.</div>
       <label class="chk top"><input type="checkbox" id="bkKeys"><span><b>Include API keys</b><span class="hint">Off by default. If you include them, keep the file private.</span></span></label>
       <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button class="primary" id="bkDownload">Download a backup</button><button id="bkNow">Save one to the backup folder</button><span class="hint" id="bkNote"></span></div>
       <h3>Automatic backups</h3>
       <div class="grid2">${field("Back up every", `<input id="bkDays" type="number" min="0" step="1" value="${config.backup_auto_days || 0}">`, "days. 0 = off. Checked while the app is running.")}
         ${field("Keep the newest", `<input id="bkKeep" type="number" min="1" step="1" value="${config.backup_keep || 5}">`, "backups")}<div></div></div>
       ${field("Backup folder", `<input id="bkDir" value="${esc(config.backup_dir || "")}" placeholder="(default: the app's data/backups/full folder)">`, "A folder on this computer. Use another drive for real protection.")}
+      <h3>Saved backups</h3>
       <div id="bkList" class="hint">Looking…</div>
       <h3>Restore</h3>
-      <div class="hint">Puts a backup's files back. A safety copy of your current data is saved first, files with the same names are replaced, nothing else is deleted, and your saved API keys are kept.</div>
+      <div class="hint">Use <b>Restore</b> beside a backup in the list above, or choose a backup .zip here. It puts that backup's files back. A safety copy of your current data is saved first, files with the same names are replaced, nothing else is deleted, and your saved API keys are kept.</div>
       <div class="actions" style="justify-content:flex-start"><label class="btnlike">Restore from a backup file…<input type="file" id="bkFile" accept=".zip,application/zip" hidden></label><span class="hint" id="bkRestoreNote"></span></div>
     </div>
 
@@ -912,10 +980,37 @@ async function showSettings(tab = "AI", opts = {}) {
   $("sBudAct").value = config.budget_action || "warn"; $("sCharMemSize").value = config.char_memory_size || "medium";
   api("/budget").then((b) => { $("sBudNow").textContent = `Spent so far: $${b.daily.spent.toFixed(2)} today` + (b.monthly.limit > 0 ? ` · $${b.monthly.spent.toFixed(2)} this month` : "") + " (estimated)."; }).catch(() => {});
   const fmtSize = (n) => (n > 1e9 ? (n / 1e9).toFixed(2) + " GB" : n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB");
-  const bkRefresh = () => api("/backup/status").then((r) => { $("bkList").innerHTML = r.backups.length ? `Saved in <code>${esc(r.dir)}</code>:<br>` + r.backups.slice(0, 6).map((b) => `${new Date(b.when * 1000).toLocaleString()} · ${fmtSize(b.bytes)} · ${esc(b.name)}`).join("<br>") : `No backups in <code>${esc(r.dir)}</code> yet.`; }).catch(() => {});
+  const bkRefresh = () => api("/backup/status").then((r) => {
+    $("bkList").innerHTML = r.backups.length ? `Saved in <code>${esc(r.dir)}</code>. All backups together use <b>${fmtSize(r.folder_bytes)}</b>.
+      <div class="bklist">${r.backups.map((b) => { const when = new Date(b.when * 1000).toLocaleString(); return `<div class="bkrow" data-name="${esc(b.name)}" data-when="${esc(when)}">
+        <span><b>${esc(when)}</b>${b.name.includes("before-restore") ? " · safety copy made before a restore" : ""}<small>${b.damaged ? "⚠ This backup's list cannot be read." : b.kind === "zip" ? `Older full .zip · ${fmtSize(b.bytes)}` : `Restores ${fmtSize(b.bytes)} · added ${fmtSize(b.new_bytes)}`}</small></span>
+        ${b.damaged ? "" : '<button type="button" class="bkdl">Download .zip</button><button type="button" class="bkrs">Restore</button>'}</div>`; }).join("")}</div>
+      To keep a copy somewhere else, use <b>Download .zip</b>, or copy the <b>whole</b> backup folder. The small list files do not work without the <code>storyteller-files</code> folder beside them.`
+      : `No backups in <code>${esc(r.dir)}</code> yet.`;
+  }).catch(() => {});
+  const bkDone = (j) => {
+    $("bkRestoreNote").textContent = `Restored ${j.files} files (${j.stories} stories). Reloading…`;
+    if (j.damaged) alert(`Restored ${j.files} files. ${j.damaged} file(s) in that backup were missing or damaged and were not restored; any copy you have now was left as it is.`);
+    setTimeout(() => location.reload(), 1500);
+  };
+  $("bkList").onclick = async (e) => {
+    const btn = e.target.closest("button"); if (!btn) return;
+    const row = btn.closest(".bkrow"), url = `/api/backup/saved/${encodeURIComponent(row.dataset.name)}`;
+    if (btn.classList.contains("bkdl")) {
+      try { const c = await api(`/backup/saved/${encodeURIComponent(row.dataset.name)}/check`); if (c.problem) { alert(c.problem); return; } } catch (err) { alert(err.message); return; }
+      $("bkNote").textContent = "Preparing the file… large collections can take a minute; the download starts when it is ready.";
+      const a = document.createElement("a"); a.href = `${url}/download`; a.download = ""; document.body.appendChild(a); a.click(); a.remove();
+    } else if (btn.classList.contains("bkrs")) {
+      if (!confirm(`Restore the backup from ${row.dataset.when}? A safety copy of your current data is saved first. Files with the same names are replaced; nothing else is deleted.`)) return;
+      const all = [...$("bkList").querySelectorAll("button")]; all.forEach((x) => (x.disabled = true));
+      $("bkRestoreNote").textContent = "Restoring… (a safety copy is saved first)"; btn.textContent = "Restoring…";
+      try { bkDone(await api(`/backup/saved/${encodeURIComponent(row.dataset.name)}/restore`, { method: "POST" })); }
+      catch (err) { alert(err.message); $("bkRestoreNote").textContent = err.message; btn.textContent = "Restore"; all.forEach((x) => (x.disabled = false)); }
+    }
+  };
   bkRefresh();
   $("bkDownload").onclick = () => { $("bkNote").textContent = "Preparing the file… large collections can take a minute; the download starts when it is ready."; window.location = `/api/backup/download?keys=${$("bkKeys").checked}`; };
-  $("bkNow").onclick = async (e) => { e.target.disabled = true; $("bkNote").textContent = "Saving…"; try { const r = await api(`/backup/now?keys=${$("bkKeys").checked}`, { method: "POST" }); $("bkNote").textContent = `Saved ${r.files} files (${fmtSize(r.bytes)}).`; bkRefresh(); } catch (err) { $("bkNote").textContent = err.message; } e.target.disabled = false; };
+  $("bkNow").onclick = async (e) => { e.target.disabled = true; $("bkNote").textContent = "Saving…"; try { const r = await api(`/backup/now?keys=${$("bkKeys").checked}`, { method: "POST" }); $("bkNote").textContent = `Saved a backup of ${r.files} files (${fmtSize(r.bytes)}). New space used: ${fmtSize(r.new_bytes)}.`; bkRefresh(); } catch (err) { $("bkNote").textContent = err.message; } e.target.disabled = false; };
   $("bkFile").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     if (!confirm(`Restore from “${f.name}”? A safety copy of your current data is saved first.`)) { e.target.value = ""; return; }
@@ -923,7 +1018,7 @@ async function showSettings(tab = "AI", opts = {}) {
     try {
       const r = await fetch("/api/backup/restore", { method: "POST", headers: { "content-type": "application/zip" }, body: f });
       const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.detail || "Restore failed");
-      $("bkRestoreNote").textContent = `Restored ${j.files} files (${j.stories} stories). Reloading…`; setTimeout(() => location.reload(), 1500);
+      bkDone(j);
     } catch (err) { $("bkRestoreNote").textContent = err.message; }
   };
   const rtRefresh = async () => {
@@ -933,7 +1028,12 @@ async function showSettings(tab = "AI", opts = {}) {
     } catch (e) { $("rtStatus").textContent = "Could not read the status."; }
   };
   $("rtRefresh").onclick = rtRefresh; rtRefresh();
-  $("rtFree").onclick = async (e) => { e.target.disabled = true; await api("/runtime/free", { method: "POST" }); await rtRefresh(); e.target.disabled = false; };
+  $("rtFree").onclick = async (e) => {
+    e.target.disabled = true;
+    try { const r = await api("/runtime/free", { method: "POST" }); if (r.comfy === "busy") alert("A picture or video is being made, so ComfyUI was left running. The local text models were unloaded. Press Free memory again when it has finished, or use ⏹ Stop pictures first."); }
+    catch (err) { alert(err.message); }
+    await rtRefresh(); e.target.disabled = false;
+  };
   let styleBox = null;
   const picker = mountAIChooser($("aiPick"), { initial: currentChoices(), roles: ["story", "recaps", "small", "replies"] });
   if (!story) {      // the default art style for new stories (inside a story the style is chosen in 🖼 Art → Style & options)
@@ -1065,8 +1165,14 @@ function runtimeSelect() {   // local-model auto-management (Settings → Local 
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; }
 
 $("narrative").addEventListener("click", (e) => { const b = e.target.closest(".tbar button"); if (b) turnAction(b.dataset.act, +b.closest(".turn").dataset.i); });
-$("btnSend").onclick = () => send($("input").value);
-$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send($("input").value); } });
+$("narrative").addEventListener("click", (e) => { const b = e.target.closest(".cutnote .cutgo"); if (b && !busy && story) turnAction("cont", +b.closest(".turn").dataset.i); });
+$("btnSend").onclick = sendTyped;
+$("frameSw").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-frame]"); if (!b) return;
+  setFrame(frame === b.dataset.frame ? "" : b.dataset.frame);
+  if (!window.matchMedia("(pointer: coarse)").matches) $("input").focus();      // on a phone this would pop the keyboard up
+});
+$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendTyped(); } });
 $("input").addEventListener("input", autosize);
 $("btnUndo").onclick = async () => { const t = await undo(); if (t) { $("input").value = t; autosize(); } };
 $("btnRedo").onclick = async () => {
@@ -1089,7 +1195,7 @@ async function retryTurn(model, note) {   // steps back, keeping the discarded r
   if (!text) return;
   closeModal();
   story = await api(`/stories/${story.id}/retry`, { method: "POST", body: keep }); renderAll();
-  send(text.text, model, false, note, !!note || had, text.cmds || [], text.cmd_opts || {}, text.roll || null);
+  send(text.text, model, false, note, !!note || had, text.cmds || [], text.cmd_opts || {}, text.roll || null, text.frame || "");
 }
 $("btnRetry").onclick = () => {
   if (busy || !story || !story.turns.length) return;

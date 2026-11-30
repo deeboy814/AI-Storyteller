@@ -12,6 +12,7 @@ async function showCastLibraryEditor(id, opts = {}) {
   const statRow = (x) => `<div class="shrow"><input class="shn" value="${esc(x.name)}" placeholder="Stat, e.g. Level" maxlength="30"><input class="shv" value="${esc(x.value)}" placeholder="Value, e.g. 12 or 40/40" maxlength="60"><button type="button" class="x shdel" title="Remove this stat">×</button></div>`;
   modal(`<h2>${c.id ? "Edit character" : "New character"}</h2>
     ${sheetsOk ? `<div class="tabs"><button class="tab cltab" data-tab="Main">Character</button><button class="tab cltab" data-tab="Sheet" ${c.id ? "" : 'disabled title="Save the character first"'}>📋 Sheet</button></div>` : ""}
+    ${opts.cardNotes ? `<div class="cardnotes"><b>✔ Card imported into your library.</b> Check it below${story && story.id ? ", then add it to this story from the library" : "; open a story and use “From the library” to add it"}.<ul>${opts.cardNotes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
     <div id="clMain"><div class="avrow"><div id="clPreview">${c.image ? `<img class="avatar" src="${esc(c.image)}" alt="">` : '<div class="avatar noimg">No picture yet</div>'}</div>
       <div><input type="file" id="clFile" accept="image/png,image/jpeg,image/webp,image/gif" style="padding:4px">${c.image ? videoBar(c.image) : ""}
         <div class="actions" style="justify-content:flex-start;margin-top:8px"><button id="clGen">✨ Draw 4 options from the description</button></div>
@@ -22,6 +23,8 @@ async function showCastLibraryEditor(id, opts = {}) {
     <label>Face in words <small class="hint">(optional: kept identical in every picture)</small></label><textarea class="short" id="cl_face" rows="2">${esc(c.face || "")}</textarea>
     <label>Personality</label><input id="cl_personality" value="${esc(c.personality || "")}">
     <label>Bio</label><textarea class="short" id="cl_bio" rows="3">${esc(c.bio || "")}</textarea>
+    ${c.id ? `<div class="cardout"><b>📇 Export as a character card</b><div class="hint">For SillyTavern, Chub and other apps: name, looks, face, personality and bio, with this picture. Read the text before sharing it. Hidden data in the picture file (such as your picture maker's prompt) is removed.</div>
+      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" data-card="png" ${c.image ? "" : 'disabled title="Add a picture first, or export as JSON"'}>PNG card</button><button type="button" data-card="json">JSON file</button></div></div>` : ""}
     </div>
     ${sheetsOk && c.id ? `<div id="clSheet" class="hidden">
       <p class="hint">${esc(c.name)}'s character sheet, kept in the library. It is copied into a story together with the character, but only into a story that has character sheets switched on.</p>
@@ -37,7 +40,11 @@ async function showCastLibraryEditor(id, opts = {}) {
     species: c.species || "", maker: c.maker || "", face_lora: c.face_lora || "", face_trigger: c.face_trigger || "" });
   const ensure = async () => { if (!c.id) c = await api("/cast-library", { method: "POST", body: body() }); return c.id; };
   const prev = (url) => { $("clPreview").innerHTML = `<img class="avatar" src="${esc(url)}" alt="">`; };
-  $("clBack").onclick = () => showCastLibrary(opts);
+  $("clBack").onclick = () => showCastLibrary({ ...opts, cardNotes: undefined });
+  document.querySelectorAll("[data-card]").forEach((b) => b.onclick = async () => {
+    try { await api("/cast-library/" + c.id, { method: "PUT", body: body() }); saveCard(`/api/cast-library/${c.id}/card?format=${b.dataset.card}`); }      // what is in the boxes is what is exported
+    catch (err) { alert(err.message); }
+  });
   $("clSave").onclick = async () => { if (c.id) await api("/cast-library/" + c.id, { method: "PUT", body: body() }); else await api("/cast-library", { method: "POST", body: body() }); showCastLibrary(opts); };
   if ($("clDel")) $("clDel").onclick = async () => { if (confirm(`Delete “${c.name}” from the library? Stories that already have them keep their own copy.`)) { await api("/cast-library/" + c.id, { method: "DELETE" }); showCastLibrary(opts); } };
   $("clFile").onchange = async (e) => {
@@ -66,6 +73,15 @@ async function showCastLibraryEditor(id, opts = {}) {
   $("clGen").onclick = gen;
   c._opts = opts;
   bindLibSheet(() => c, (v) => { c = v; });
+}
+
+// Downloads a card. A problem is shown as a message instead of being saved as a file.
+async function saveCard(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "The card could not be made.");
+  const name = ((r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/) || [])[1] || "character.card";
+  const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }
 
 // (the library editor's Sheet tab: wired after the editor is drawn)

@@ -75,7 +75,7 @@ def _names(story: dict) -> set[str]:
     out = set()
     for c in story.get("cast", []) or []:
         out |= {w.lower() for w in re.findall(r"[A-Za-z']+", c.get("name", ""))}
-    out |= {w.lower() for w in re.findall(r"[A-Za-z']+", (story.get("avatar") or {}).get("name", "") or story.get("player_name", ""))}
+    out |= {w.lower() for w in re.findall(r"[A-Za-z']+", (story.get("avatar") or {}).get("name") or story.get("player_name") or "")}
     return out
 
 

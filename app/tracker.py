@@ -267,6 +267,68 @@ def clean_custom(raw, old: list[dict] | None = None) -> list[dict]:
     return out[:40]
 
 
+# ---------------- a story package's own XP and level scaling ("leveling" in story.json) ----------------
+_XP_LABELS = ("xp", "experience")
+
+
+def clean_leveling(raw) -> dict | None:
+    """A package's optional "leveling" block as tracker settings {"levels": [...], "max_level": n}, or None if it sets no usable scale.
+    Either "levels" (the XP totals for level 2, 3, ...) or "first" (XP for level 2) with an optional "increase" (how much more each later level costs than the one
+    before); "max_level" is optional with both."""
+    if not isinstance(raw, dict):
+        return None
+
+    def whole(v):
+        try:
+            n = _num(v) if v is not None else None
+        except (OverflowError, ValueError):
+            return None
+        return int(n) if n is not None and 0 <= n <= 10**9 else None
+
+    lv = raw.get("levels")
+    if isinstance(lv, str):
+        lv = re.findall(r"\d[\d,]*", lv)
+    if isinstance(lv, list) and lv:
+        lv = sorted({n for n in map(whole, lv) if n})[:60]
+    else:
+        first, inc = whole(raw.get("first")), whole(raw.get("increase", 0))
+        # three totals are enough: level_for carries the same growth on for every later level
+        lv = [first, 2 * first + inc, 3 * first + 3 * inc] if first and inc is not None else []
+    if not lv:
+        return None
+    out = {"levels": lv}
+    cap = whole(raw.get("max_level"))
+    if cap and cap >= 2:
+        out["max_level"] = cap
+    return out
+
+
+def apply_leveling(custom: list[dict], leveling: dict) -> list[dict] | None:
+    """The trackers with a package's scale (from clean_leveling) on the XP tracker: the one called XP or Experience, else the first that already has level totals.
+    A missing XP or "Level" tracker is added. The scale replaces any the tracker had. None if there is no room for the trackers (40 is the limit)."""
+    out = [dict(f) for f in custom]
+    usable = [f for f in out if f.get("kind") == "number" and f["id"].split(".")[0] in ("scene", "me")]
+    xp = next((f for f in usable if f["label"].strip().lower() in _XP_LABELS), None) or next((f for f in usable if f.get("levels")), None)
+    ids = {f["id"] for f in out} | {f["id"] for f in DEFAULT_FIELDS}
+
+    def add(sec: str, label: str, start: str) -> dict:
+        fid, n = f"{sec}.{label.lower()}", 2
+        while fid in ids:
+            fid, n = f"{sec}.{label.lower()}_{n}", n + 1
+        ids.add(fid)
+        f = {"id": fid, "label": label, "kind": "number", "custom": True, "unit": "", "start": start}
+        out.append(f)
+        return f
+
+    xp = xp or add("me", "XP", "0")
+    sec = xp["id"].split(".")[0]
+    if not any(f["id"].startswith(sec + ".") and f["label"].strip().lower() == "level" and f is not xp for f in out):
+        add(sec, "Level", "1")
+    xp.pop("max_level", None)
+    xp.update(leveling)
+    return out if len(out) <= 40 else None
+
+
 # ---------------- reading the narrator's own status panel ----------------
 def _status_of(s: str) -> str:
     if re.search(r"🪦|dead", s, re.I):

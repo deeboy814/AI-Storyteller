@@ -1,6 +1,6 @@
 # How to build a story package (with the example "The Lantern Market")
 
-A **story package** is one `.zip` file that holds everything an author makes for a story: the prompt, the opening, the cast and their pictures, places, art settings, side-panel trackers, endings and a starter player character. Players import it from the Home screen with **📦 Import a story** and can start playing at once.
+A **story package** is one `.zip` file that holds everything an author makes for a story: the prompt, the opening, the cast and their pictures, places, art settings, side-panel trackers, endings and a starter player character. Players import it from the Home screen with **📦 Open a story package** and can start playing at once.
 
 The example package **The Lantern Market** (`Example Story Package - The Lantern Market.zip`) is a complete, playable story built to show every part and to use every feature of the app: its prompt's `GUIDE:` lines say where each feature is and how to try it. Import it, open **📝 Story** and read the lines that start with `GUIDE:` in the prompt; then come back here for the details.
 
@@ -120,6 +120,44 @@ Choose **I choose the fields**, then add one tracker per label in your status li
 
 Values printed as `Label: value` are read for free, without an extra AI call.
 
+### XP and level scaling (optional)
+
+A package can set how much XP each level takes. The app then works out the **Level** number from the XP, shows the next goal (XP 160 / 300) and tells the narrator the level. Without any setting, a package works as the app always has: no level table, and the narrator handles levelling as your prompt describes.
+
+**In the app:** fill in **levels at** and **max level** on your XP tracker (the table above). They are exported with the package.
+
+**By hand:** you can instead add a `leveling` block to `story.json` inside the .zip, at the top level (next to `"title"` and `"sidebar"`). Write it one of two ways.
+
+List the total XP at which each level begins. The first number is level 2:
+
+```json
+"leveling": { "levels": [100, 250, 450, 700], "max_level": 20 }
+```
+
+Or give a growth rule. `first` is the XP needed to reach level 2, and `increase` is how much more each level costs than the one before:
+
+```json
+"leveling": { "first": 100, "increase": 50, "max_level": 20 }
+```
+
+That second example reaches level 2 at 100 XP, level 3 at 250, level 4 at 450 and level 5 at 700 (steps of 100, 150, 200, 250).
+
+| Key | Meaning |
+|---|---|
+| `levels` | Total XP for level 2, level 3, and so on: whole numbers, up to 60 of them. If you use it, `first` and `increase` are ignored. |
+| `first` | XP needed to reach level 2 (a whole number above 0). |
+| `increase` | Optional, with `first`. Leave it out (or use 0) to make every level cost the same. |
+| `max_level` | Optional. The highest level, 2 or more. Without it, levels never stop. |
+
+- Past the end of a `levels` list the app keeps going: each step is as big as the last one, plus however much the last step grew (never less than the last step). Put at least two numbers in the list to get steps you can predict.
+- On import, the block is put on your XP tracker (a Number tracker for the scene or the player called **XP** or **Experience**, or else the first one that already has level totals). It replaces that tracker's own "levels at" and "max level". If there is no XP tracker or no **Level** tracker, the app adds them.
+- The block does not work with a side panel set to fields chosen by the AI.
+- If the app cannot read the block, it imports the story without it and tells you.
+- Match your prompt and status line to your numbers. With the example above, start the status line with `XP: 0/100`.
+- After import, the numbers live on the XP tracker, where you can change them. If you export the story again, they are saved on that tracker, so you do not need to add the block again.
+- **Update from a package** (with trackers included) applies a newer block to a game in progress. XP is kept and Level is worked out again.
+- Versions of the app older than this feature ignore the block. "Levels at" set in the app works in them if they have that box.
+
 ## 10. Starter avatar (🧰 tools panel → Avatar)
 
 A ready-made player character that fits the world: name, gender, age, looks, personality, background and abilities. Players can keep it or replace it. The example is **Rowan Hale**, a former canal-boat courier.
@@ -129,10 +167,12 @@ A ready-made player character that fits the world: name, gender, age, looks, per
 **Settings → Libraries & backup → Export this story → Story package:**
 - **All pictures** (or one per character for a smaller file);
 - tick **Include my avatar sheet as a starter character**;
-- tick **Smaller file: save pictures as WebP** to make the file several times smaller;
+- tick **Smaller file: save pictures as WebP** to make the file several times smaller. This also leaves behind hidden information that picture makers such as ComfyUI put inside picture files (the prompt and workflow). Without it, pictures are copied exactly as they are;
 - **Download package.**
 
 Turns, memory, notes, usage and API keys are never included.
+
+**Before you share:** videos made with ComfyUI can carry the prompt and workflow hidden inside the video file, and the app copies videos as they are (the WebP box does not change them). If that matters, leave the video out or clean the file with a video tool first.
 
 ## 12. Lore entries (🧰 tools panel → 📚 Lore library)
 
@@ -179,7 +219,7 @@ Besides the parts above, a package can ship all of these (the Lantern Market use
 | Part | Where it lives in the app | What the example does |
 |---|---|---|
 | **Alternate openings** | 📝 Story → Story → Story start → Alternate openings (up to 6) | Three ways to begin: the Lily Raft, the Drowned Archive, a late arrival. The player picks before the first move. |
-| **Story beats** | 📝 Story → Beats | Seven beats: by move count (`turn`), by Night, by the Lanterns count, and two that fire only for the road taken (`Route`). |
+| **Story beats** | 📝 Story → Beats | Ten beats: by move count (`turn`), by Night, by the Lanterns count, two that fire only for the road taken (`Route`), two timed by the world clock (midnight and 04:30) and one that follows an earlier beat. If you write `story.json` by hand, use beat ids made of letters and numbers only, or a following beat cannot find the one it follows. |
 | **Lore** | 🧰 tools panel → 📚 Lore library | Nine entries sent only when a trigger word appears; one tone entry is always sent. |
 | **World clock** | 📝 Story → Story → Options → World clock | On, starts at 20:00, 20 minutes per reply. |
 | **Dice** | 🎲 in the ⚡ Quick window | Automatic rolls on, medium difficulty, against four stat trackers. |
@@ -192,5 +232,11 @@ Besides the parts above, a package can ship all of these (the Lantern Market use
 | **Narration style** | 📝 Story → Narration (the standing instructions are under 🧰 → Avatar → User notes) | A mystery tone, vivid prose, a dry wit and occasional winks (the sarcasm and fourth-wall choices); the Preview buttons show how it reads. |
 | **Species options** | 🖼 Art → Species & makers… | Mothfolk and Human have a palette, clothing, combat clothing and words to keep out; the Wisplings are an all-unisex species. |
 | **Intro panels** | 🖼 Art → Intro panels | Three panels shown above the story's start. |
+| **Outfits and outfit pictures** | A character's Images tab (switch Outfits on under 🖼 Art → Style & options) | Ottilie's festival coat (two pictures) and Joren's night work (one). The story prompt says when each is worn. |
+| **Pictures at places** | A character's Images tab → Pictures at places | Joren in the Drowned Archive. |
+| **Extra pictures** | A character's Images tab → Extra pictures | Joren holding a parcel, not yet named as an expression. |
+| **Species reference pictures** | 🖼 Art → Species & makers… | Mothfolk: a general look and an everyday-clothing picture. Wisplings: a general look. |
+| **Videos** | The video buttons on any picture | A short clip on Kesh's smiling picture. |
+| **Character sheets** | 🧰 Cast → Characters (box at the top), then each character's 📋 Sheet tab | On, with sheets for Ottilie, Kesh, Joren and Pim. |
 
 What a package never carries: turns, memory, notes, the side panel's current values, pictures you draw later, usage and API keys.

@@ -44,7 +44,7 @@ async function showHome() {
       <p>${esc(blurb(s)) || '<i>No description yet. Use ⋯ to add one.</i>'}</p>
       <small>${s.turns} turn${s.turns === 1 ? "" : "s"}${s.player ? " · " + esc(s.player) : ""}${s.cast ? " · " + s.cast + " characters" : ""}</small></div></div>`;
   home.innerHTML = `<div class="hwrap">
-    <div class="hhead"><h1>AI Storyteller</h1><span style="flex:1"></span>${story ? '<button id="hBack">← Back to story</button>' : ""}<label class="btnlike" title="Import a story package (.zip) exported from the story creator">📦 Open a story package<input type="file" id="hPack" accept=".zip,application/zip" hidden></label><button id="hLib" title="Avatars, characters and species you keep once and use in any story">📚 Library</button><button id="hMk" title="Which AI draws pictures, ComfyUI and the picture services">🖼 Picture makers</button><button id="hSet" title="Settings: AI models, memory and cost (usage), appearance, backups, storage">⚙ Settings</button><button id="hQuit" class="quitbtn" title="Close or restart AI Storyteller">${isThisComputer() ? "🚪 Quit" : "🔄 Restart"}</button></div>
+    <div class="hhead"><h1>AI Storyteller</h1><span style="flex:1"></span>${story ? '<button id="hBack">← Back to story</button>' : ""}<label class="btnlike" title="Import a story package (.zip) exported from the story creator">📦 Open a story package<input type="file" id="hPack" accept=".zip,application/zip" hidden></label><button id="hSaves" title="Imported saves you kept: start new stories from them without any AI work">💾 Kept saves</button><button id="hLib" title="Avatars, characters and species you keep once and use in any story">📚 Library</button><button id="hMk" title="Which AI draws pictures, ComfyUI and the picture services">🖼 Picture makers</button><button id="hSet" title="Settings: AI models, memory and cost (usage), appearance, backups, storage">⚙ Settings</button><button id="hQuit" class="quitbtn" title="Close or restart AI Storyteller">${isThisComputer() ? "🚪 Quit" : "🔄 Restart"}</button></div>
     <div class="hgrid">
       ${list.map(card).join("")}
       <button class="hcard hnew" id="hNew"><div class="hplus">＋</div><b>New story</b><small>Write or paste a prompt and start playing</small></button>
@@ -62,6 +62,7 @@ async function showHome() {
   home.querySelectorAll(".hedit").forEach((b) => b.onclick = () => showCardEditor(list.find((s) => s.id === b.dataset.edit)));
   $("hNew").onclick = () => editStory(null);
   $("hImp").onclick = () => showImport(list);
+  $("hSaves").onclick = () => showSavePoints();
   $("hMk").onclick = () => asHomeDefaults(() => showArtHub("Makers"));
   $("hSet").onclick = () => asHomeDefaults(() => showSettings());
   $("hQuit").onclick = () => quitApp();
@@ -96,7 +97,7 @@ function showCardEditor(s, nav = {}) {   // nav.back: where to go when closed in
     <label>Description (shown on the card)</label>
     <textarea class="short" id="cvDesc" style="min-height:70px" maxlength="400">${esc(s.description || "")}</textarea>
     <div class="actions" style="justify-content:flex-start"><button id="cvWrite">✨ Write it for me</button></div>
-    <div class="actions"><button id="cvBk">Backups…</button><label class="btnlike" title="Bring a newer version of this story's package into this game: new story text, trackers, beats, lore, command buttons, places, and pictures that are missing. Your turns, memory, avatar and notes are kept; a backup is made first.">⟳ Update from a package…<input type="file" id="cvUpd" accept=".zip,application/zip" hidden></label><button id="cvPack" title="Export this story (prompt, cast with pictures, prologue, opening, trackers, endings, media) as a package. No turns, memory or notes.">Export story…</button><button id="cvRestart" title="Start this story again from the beginning as a separate copy. Your current game stays as it is.">↺ Restart from the beginning…</button><button class="danger" id="cvRm">Delete story</button><span style="flex:1"></span><button id="cvClose">Close</button><button class="primary" id="cvSave">Save</button></div>`);
+    <div class="actions"><button id="cvBk">Backups…</button><label class="btnlike" title="Bring a newer version of this story's package into this game: new story text, trackers, beats, lore, command buttons, places, and pictures that are missing. Your turns, memory, avatar and notes are kept; a backup is made first.">⟳ Update from a package…<input type="file" id="cvUpd" accept=".zip,application/zip" hidden></label><button id="cvPack" title="Export this story (prompt, cast with pictures, prologue, opening, trackers, endings, media) as a package. No turns, memory or notes.">Export story…</button><button id="cvKeep" class="hidden" title="Start new stories from this story's imported save, without any AI work">💾 Kept save…</button><button id="cvRestart" title="Start this story again from the beginning as a separate copy. Your current game stays as it is.">↺ Restart from the beginning…</button><button class="danger" id="cvRm">Delete story</button><span style="flex:1"></span><button id="cvClose">Close</button><button class="primary" id="cvSave">Save</button></div>`);
   const done = async () => { closeModal(); if (nav.back) await nav.back(); else await showHome(); };
   const busyNote = (t) => { $("cvNote").textContent = t; };
   $("cvClose").onclick = done;
@@ -175,12 +176,14 @@ function showCardEditor(s, nav = {}) {   // nav.back: where to go when closed in
   };
   $("cvPack").onclick = () => { window.location = `/api/stories/${s.id}/pack?pictures=all`; };
   $("cvBk").onclick = () => showBackups(s.id);
+  // shown only for a story that has a kept save, or was imported (so one may still be made)
+  api(`/stories/${s.id}/save-point`).then((r) => { const b = $("cvKeep"); if (b && (r.items.length || r.can || r.imported)) { b.classList.remove("hidden"); b.onclick = () => showSavePoints({ sid: s.id, title: s.title }); } }).catch(() => {});
   $("cvUpd").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     if (!confirm(`Update “${s.title}” from this package?\n\nIts turns, memory, avatar and notes are kept and a backup is made first. It brings in the package's story text, trackers, beats, lore, buttons, places and any missing pictures.`)) { e.target.value = ""; return; }
     try {
       const r = await uploadZip(`/api/stories/${s.id}/update-from-pack?parts=text,trackers,world,cast`, f, () => {});
-      alert("Updated: " + ((r.updated_parts || []).join(", ") || "nothing new") + ".");
+      alert("Updated: " + ((r.updated_parts || []).join(", ") || "nothing new") + "." + ((r.import_notes || []).length ? "\n\n" + r.import_notes.join("\n") : ""));
       closeModal(); await showHome();
     } catch (err) { alert("Could not update: " + err.message); }
     e.target.value = "";
@@ -189,7 +192,7 @@ function showCardEditor(s, nav = {}) {   // nav.back: where to go when closed in
     let n = 0;
     try { n = (await api(`/stories/${s.id}/art-count`)).files; } catch (e) { /* count is only informational */ }
     modal(`<h2>Delete “${esc(s.title)}”?</h2>
-      <p class="hint">The story, its turns and memory are deleted. A copy is kept in its backups folder.</p>
+      <p class="hint">The story, its turns and memory are deleted. A copy is kept in its backups folder. A kept save of it stays under 💾 Kept saves.</p>
       ${n ? `<label class="chk top"><input type="checkbox" id="rmArt"><span><b>Also delete its pictures</b> (${n} file${n > 1 ? "s" : ""}: portraits, places, scenes, cover, backdrop)<span class="hint">Leave unticked to keep them on this computer, so they come back if the story is restored from a backup.</span></span></label>` : ""}
       <div class="actions"><button id="rmNo">Cancel</button><button class="danger" id="rmYes">Delete story</button></div>`);
     $("rmNo").onclick = () => showCardEditor(s, nav);
@@ -207,6 +210,7 @@ async function showPackImported(s) {
   const list = await api("/stories");
   modal(`<h2>“${esc(s.title)}” imported</h2>
     <p class="hint">${(s.cast || []).length} characters${s.prologue ? ", a prologue" : ""}${s.opening ? ", an opening scene" : ""}${(s.endings || []).length ? ", " + s.endings.length + " endings" : ""}${(s.places || []).length ? ", " + s.places.length + " places" : ""}${Object.keys(s.species || {}).length ? ", " + Object.keys(s.species).length + " species" : ""}${((s.sidebar || {}).custom || []).length ? ", " + s.sidebar.custom.length + " trackers" : ""}${s.avatar && s.avatar.name ? ", a starter avatar (" + esc(s.avatar.name) + ")" : ""}. How do you want to begin?</p>${(s.import_notes || []).map((n) => `<p class="budgetnote warn">⚠ ${esc(n)}</p>`).join("")}
+    ${(s.import_notes || []).map((n) => `<p class="hint">⚠ ${esc(n)}</p>`).join("")}
     <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button class="primary" id="pkScratch">Start from scratch</button><button id="pkSave">Import a save…</button></div>
     <p class="hint">A save is a game you already played elsewhere (a summary, or the whole story). It continues this story from where you left off.</p>`);
   $("pkScratch").onclick = async () => { closeModal(); await openStory(s.id); hideHome(); };
@@ -300,6 +304,8 @@ async function showStorage() {
     ${del.length ? del.map((d) => `<div class="aiBox"><b>${esc(d.title)}</b> <small class="muted">${d.turns} turn${d.turns === 1 ? "" : "s"} · deleted ${new Date(d.when * 1000).toLocaleString()} · ${d.pictures_kept ? "pictures kept" : "pictures deleted"}</small>
       <div class="actions" style="justify-content:flex-start;margin-top:6px"><button data-restore="${esc(d.id)}">Restore</button><button class="danger" data-forget="${esc(d.id)}">Delete forever</button></div></div>`).join("")
       : '<p class="hint">None. When you delete a story, a copy is kept here so you can bring it back.</p>'}
+    <h3>Kept saves</h3>
+    <p class="hint">${rep.saves ? `Copies of imported saves use ${fmtBytes(rep.saves)}.` : "None."} <button id="stSaves">💾 Open kept saves</button></p>
     <h3>Disk use</h3>
     <table class="stotab"><tr><th>Story</th><th>Pictures</th><th>Backups</th><th>Text</th></tr>
       ${rep.stories.map((s) => `<tr><td>${esc(s.title)}</td><td>${fmtBytes(s.pictures)}</td><td>${fmtBytes(s.backups)}</td><td>${fmtBytes(s.story)}</td></tr>`).join("")}</table>
@@ -310,6 +316,7 @@ async function showStorage() {
     <div class="aiBox"><b>Pictures kept from deleted stories</b> ${fmtBytes(keptTotal)} <button class="danger" data-clean="kept" ${keptTotal ? "" : "disabled"}>Delete</button><div class="hint">Kept when you deleted a story without its pictures. A restored story finds them again; once deleted they are gone.</div></div>
     <div class="actions"><button id="mClose">Close</button></div>`);
   $("mClose").onclick = closeModal;
+  $("stSaves").onclick = () => showSavePoints();
   const card = $("modalCard");
   card.querySelectorAll("[data-restore]").forEach((b) => b.onclick = async () => {
     try { await api(`/deleted-stories/${b.dataset.restore}/restore`, { method: "POST" }); closeModal(); await showHome(); } catch (e) { alert(e.message); }

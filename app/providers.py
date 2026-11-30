@@ -112,7 +112,7 @@ async def _ollama(p, model, system, messages, temperature, max_tokens, num_ctx, 
                         ev = d.get("eval_duration") or 0
                         yield Usage(
                             cut=d.get("done_reason") == "length",      # stopped by the reply-length limit, not finished
-                            truncated=bool(extra.get("local") and d.get("prompt_eval_count", 0) >= num_ctx - 8),   # the model read a full window: the oldest text was cut off
+                            truncated=d.get("prompt_eval_count", 0) >= num_ctx - 8,   # the model read a full window: the oldest text was cut off
                             input=d.get("prompt_eval_count", 0),
                             prompt_ms=round((d.get("prompt_eval_duration") or 0) / 1e6),
                             output=d.get("eval_count", 0),
@@ -158,7 +158,7 @@ async def _anthropic(p, model, system, messages, temperature, max_tokens, num_ct
         "model": model,
         "system": sys_out,
         "messages": msgs,
-        "max_tokens": max_tokens + (int(extra.get("thinking_headroom") or 0) if extra.get("thinking") else 0),   # headroom only when Claude thinks; otherwise Max reply tokens is the real limit
+        "max_tokens": max_tokens + (int(extra.get("thinking_headroom") or 0) if extra.get("thinking") else 0),   # headroom only when Claude thinks; otherwise Longest reply is the real limit
         "temperature": min(temperature, 1.0),
         "stream": True,
     }
@@ -210,6 +210,11 @@ async def _anthropic(p, model, system, messages, temperature, max_tokens, num_ct
             body.pop("output_config", None)
         if extra.get("thinking") is False:
             body["thinking"] = _THINKING_OFF.get(model, {"type": "disabled"})
+            # "between_tools" is only the LOWEST setting a model offers, not a promise: replies have used thousands of hidden thinking tokens with it, and
+            # those count toward max_tokens. So a story reply gets the thinking headroom then too. Only story replies: helpers keep their small limits,
+            # and the cache keep-alive (max_tokens=1) must never turn into a whole paid reply.
+            lowest_only = extra.get("narrator") and body["thinking"].get("type") == "between_tools"
+            body["max_tokens"] = max_tokens + (max(0, int(extra.get("thinking_headroom") or 0)) if lowest_only else 0)
         try:
             async for item in once():
                 yield item
@@ -346,7 +351,8 @@ async def stream_chat(provider, model, system, messages, temperature=0.9, max_to
         if isinstance(chunk, Usage):
             try:   # every call is logged for the usage report (see usage.py); never let that break a reply
                 usage.record({"kind": "text", "provider": provider["id"], "model": model, "ttl": extra.get("cache_ttl"),
-                              **{k: int(chunk.get(k, 0) or 0) for k in ("input", "cache_read", "cache_write", "output")}})
+                              **{k: int(chunk.get(k, 0) or 0) for k in ("input", "cache_read", "cache_write", "output")},
+                              **({"thinking": int(chunk["thinking"])} if chunk.get("thinking") else {}), **({"cut": True} if chunk.get("cut") else {})})
             except Exception:
                 pass
         yield chunk

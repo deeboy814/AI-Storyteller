@@ -51,6 +51,23 @@ def busy() -> bool:
     return _held["n"] > 0
 
 
+async def comfy_working(cfg: dict | None = None) -> bool:
+    """Does ComfyUI itself have something running or waiting? This also catches work the app is not counting: queued in ComfyUI's own page, by another
+    program, or still going after the app was restarted."""
+    cfg = cfg or _cfg()
+    try:
+        async with httpx.AsyncClient(timeout=3) as c:
+            q = (await c.get(_base(cfg, "image", "comfyui") + "/queue")).json()
+        return bool(q.get("queue_running") or q.get("queue_pending"))
+    except Exception:
+        return False
+
+
+async def in_use(cfg: dict | None = None) -> bool:
+    """Is a picture or video being made? ComfyUI must not be stopped (or have its memory freed) then, whoever asks."""
+    return busy() or await comfy_working(cfg)
+
+
 def _cfg() -> dict:
     return store.load_config()
 
@@ -236,7 +253,10 @@ async def select(needed_models: list[str], needs_comfy: bool) -> dict:
                 asyncio.create_task(comfy_start(cfg))
                 did["comfy"] = "starting"
         elif await comfy_up(cfg):
-            if cfg.get("rt_comfy_mode", "stop") == "stop":
+            if await in_use(cfg):          # a story without local pictures was opened while a job runs: leave it; the idle timer stops it afterwards
+                touch("comfy")
+                did["comfy"] = "busy, left running"
+            elif cfg.get("rt_comfy_mode", "stop") == "stop":
                 await comfy_stop(cfg)
                 did["comfy"] = "stopped"
             else:
@@ -259,7 +279,8 @@ async def before_image(provider: dict) -> None:
     touch("comfy")
 
 
-async def free_all() -> dict:
+async def free_all(force: bool = False) -> dict:
+    """Unload the local text models and stop (or free) ComfyUI. A ComfyUI that is making something is left alone unless force (the app is closing)."""
     cfg = _cfg()
     n = 0
     for m in await ollama_loaded(cfg):
@@ -267,6 +288,8 @@ async def free_all() -> dict:
         n += 1
     stopped = False
     if await comfy_up(cfg):
+        if not force and await in_use(cfg):
+            return {"text_models_unloaded": n, "comfy": "busy"}
         stopped = (await comfy_stop(cfg)) if cfg.get("rt_comfy_mode", "stop") == "stop" else (await comfy_free(cfg)) is None
     return {"text_models_unloaded": n, "comfy": "stopped" if stopped else "kept"}
 
@@ -294,7 +317,7 @@ async def loop() -> None:
             if _last["comfy"] == 0:
                 touch("comfy")   # it was already running when the app started: count idle time from now
                 continue
-            if busy():
+            if await in_use(cfg):
                 touch("comfy")
                 continue
             if idle >= float(cfg.get("rt_comfy_idle_min", 15)) * 60:

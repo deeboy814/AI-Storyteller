@@ -251,20 +251,40 @@ function trackerEditor(el, initial, ctx) {
 // "Right now" card: who the player is talking to (picture for their mood, mood, clothing). It takes the place of the player's avatar at the top of the
 // side panel; a small button flips back to the avatar. Needs art.now_card (Art tab); the server fills story.now after each reply.
 let nowShowAvatar = (() => { try { return localStorage.getItem("nowShowAvatar") === "1"; } catch (e) { return false; } })();
-function latestScenePicture() {   // the newest scene picture of the story (while a new one is being drawn, the previous one stays up)
+// Scene pictures shown in the side panel: the newest one, with arrows to look back through the older ones. sceneView.url is the older picture being
+// looked at; "" follows the newest, so a new drawing shows up by itself unless you are looking back.
+let sceneView = { story: null, url: "" };
+function scenePictures() {      // every scene picture of the story, oldest first
+  const list = [];
+  ((story && story.turns) || []).forEach((t, i) => { if (t.role === "assistant") (t.images || []).forEach((im, k) => list.push({ turn: i, k, im })); });
+  return list;
+}
+function viewScenePicture(url) {      // look at one picture; picking the newest goes back to following it
+  const list = scenePictures(), last = list[list.length - 1];
+  sceneView = { story: story.id, url: last && last.im.url === url ? "" : url || "" };
+}
+function shownScenePicture() {   // (while a new one is being drawn, the previous one stays up)
   if (!(story && story.art && story.art.scene_where === "panel")) return null;
-  for (let i = (story.turns || []).length - 1; i >= 0; i--) {
-    const t = story.turns[i];
-    if (t.role === "assistant" && (t.images || []).length) return { turn: i, k: t.images.length - 1, im: t.images[t.images.length - 1] };
-  }
-  return null;
+  if (sceneView.story !== story.id) sceneView = { story: story.id, url: "" };
+  const list = scenePictures(); if (!list.length) return null;
+  let at = sceneView.url ? list.findIndex((x) => x.im.url === sceneView.url) : -1;
+  if (at < 0) { at = list.length - 1; sceneView.url = ""; }
+  return { ...list[at], at, total: list.length };
+}
+function sceneNavHtml(sc) {     // above the picture, so the arrows stay put when pictures of different shapes follow each other
+  if (!sc || sc.total < 2) return "";
+  const older = sc.at > 0, newer = sc.at < sc.total - 1;
+  return `<div class="scnav"><button data-scn="older" ${older ? "" : "disabled"} title="Older scene picture" aria-label="Older scene picture">‹</button>
+    <span>Scene ${sc.at + 1} of ${sc.total}<small> · turn ${Math.floor(sc.turn / 2) + 1}</small></span>
+    <button data-scn="newer" ${newer ? "" : "disabled"} title="Newer scene picture" aria-label="Newer scene picture">›</button>
+    ${newer ? '<button data-scn="latest" title="Go back to the newest scene picture">Latest</button>' : ""}</div>`;
 }
 function nowCardHtml() {
-  const n = story && story.now, on = story && story.art && story.art.now_card, sc = latestScenePicture();
+  const n = story && story.now, on = story && story.art && story.art.now_card, sc = shownScenePicture();
   const p = on && n && n.name ? portraitInfo(`${n.name}/${n.mood || "default"}`) : null;
   const drawing = typeof illustratingTurn !== "undefined" && illustratingTurn !== null;
   if (!p && !sc && !(drawing && story.art && story.art.scene_where === "panel")) return "";
-  const scene = sc ? `<figure class="nowscene"><a href="${esc(sc.im.url)}" target="_blank"><img src="${thumbUrl(sc.im.url, 640)}" alt=""></a>
+  const scene = sc ? `${sceneNavHtml(sc)}<figure class="nowscene"><a href="${esc(sc.im.url)}" target="_blank"><img src="${thumbUrl(sc.im.url, 640)}" alt=""></a>
       <figcaption>${esc(oneLine(sc.im.scene || "", 160))}</figcaption>
       <span class="nowscbtn"><button data-act="redraw" data-turn="${sc.turn}" data-img="${sc.k}" title="Draw this scene again (the earlier picture stays)">↻</button><button data-act="save" data-turn="${sc.turn}" data-img="${sc.k}" title="Keep this picture as a portrait of a character">💾</button><button data-act="del" data-turn="${sc.turn}" data-img="${sc.k}" title="Delete this picture">×</button></span></figure>` : "";
   const drawingNote = drawing && story.art.scene_where === "panel" ? '<div class="drawing">🎨 Drawing the scene…</div>' : "";

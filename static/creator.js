@@ -31,6 +31,15 @@ async function showStoryForm(s) {
   const aiHelp = (kind) => api("/suggest", { method: "POST", body: { kind, title: D.title, base_prompt: D.base_prompt, opening: D.opening, prologue: D.prologue, cast: D.cast.map((c) => ({ name: c.name, appearance: c.appearance, personality: c.personality })), ...modelOf() } });
   const modelOf = () => { const r = D.models && D.models.recaps; return r ? { provider: r.provider, model: r.model } : {}; };
   const val = (id) => { const e = $(id); return e ? e.value : undefined; };
+  const checkOkHtml = (st) => !st || !(st.check_ok || []).length ? "" : `<details class="okchecks"><summary>Warnings you marked as fine (${st.check_ok.length})</summary>${st.check_ok.map((x, i) => `<div class="okrow"><span>${esc(x.text)}</span><button type="button" data-okn="${i}">Warn again</button></div>`).join("")}<div class="hint">“Fine” also covers the same warning with different numbers. “Warn again” works right away, without pressing Save.</div></details>`;
+  const bindCheckOk = () => document.querySelectorAll("#fCheckOk [data-okn]").forEach((b) => b.onclick = async () => {
+    try {
+      const fresh = await api(`/stories/${s.id}/checks/ok?key=${encodeURIComponent(s.check_ok[+b.dataset.okn].key)}`, { method: "DELETE" });
+      s.check_ok = fresh.check_ok || [];
+      if (story && story.id === s.id) { story = fresh; renderNarrativeKeepScroll(); }
+      $("fCheckOk").innerHTML = checkOkHtml(s); const d = $("fCheckOk").querySelector("details"); if (d) d.open = true; bindCheckOk();
+    } catch (e) { alert(e.message); }
+  });
   const chk = (id, on, title, help) => `<label class="chk top"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span><b>${title}</b><span class="hint">${help}</span></span></label>`;
   const aiBtn = (id, label) => `<button id="${id}" class="aibtn">✨ ${label}</button>`;
 
@@ -103,6 +112,7 @@ async function showStoryForm(s) {
       ${chk("fRuleChk", D.rule_check, "Check each reply against this story's rules", "The small helper AI reads the story prompt and the reply and flags clear slips (a missing status line, a quest without its notice, points spent for you). A flagged reply gets a one-click fix. Costs one small call per reply (it reads the whole story prompt).")}
       ${chk("fActs", D.narrator_acts, "Let the narrator decide some of my character's routine actions", "Lets the narrator write routine, in-character actions, thoughts and short lines for your character (following an order, a habitual reaction), based on their backstory, stats, skills, quests and the story so far, which keeps replies long and scenes moving. It still follows exactly what you write, and the story prompt says how far it may go. Off: only you decide what your character does or says.")}
       ${chk("fCode", D.code_check, "Check each reply's format and numbers in the app (free)", "The app itself (no AI, no cost) flags a status line printed twice or not last, labels missing, Day, XP or Lives moving the wrong way, XP past the next level's total, stat points changed without you spending them, and a number change with no status line. It only runs when the story prompt shows a status line. Flags appear under the reply with a one-click Fix.")}
+      <div id="fCheckOk">${checkOkHtml(s)}</div>
       ${chk("fAppSt", D.app_status, "Let the app draw the status line (saves the narrator about 100 to 250 words per reply)", "For stories whose replies end with a status line or block (Label: value pairs). The narrator leaves it out; the app writes it from the story's last status block, asking a small helper only which values changed. It switches on once the story has a status block in its recent replies (the first reply is still the narrator's), and does nothing for other formats such as ```Info panels or notification boxes. Untick to go back.")}
       ${chk("fFix", D.format_fix, "Tidy each reply's status line (free)", "When the story prompt describes a status line: an earlier copy of it in the same reply is removed, and it is moved to the end when the prompt says it is the last line. What was done is noted under the reply (the original wording is kept in the turn's data). Lines inside a code block are left alone.")}
       <label>World clock <small class="hint">(the app keeps the in-world time and tells the narrator each turn, so the time of day stops drifting)</small></label>
@@ -125,6 +135,7 @@ async function showStoryForm(s) {
   const pick = (inp) => [...inp.files].map((f) => ({ file: f, url: URL.createObjectURL(f), name: f.name.replace(/\.[^.]+$/, ""), mood: f.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[_]+/g, " ").trim() || "normal 1" }));
 
   const bind = () => {
+    bindCheckOk();
     const note = (id, t) => { const e = $(id); if (e) e.textContent = t; };
     const ai = (btnId, kind, noteId, apply) => { const b = $(btnId); if (!b) return; b.onclick = async () => {
       collect(); if (!D.base_prompt.trim()) { alert("Write the story prompt first (Basics tab)."); return; }
