@@ -19,7 +19,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
-from urllib.parse import unquote_plus, urlparse
+from urllib.parse import quote, unquote_plus, urlparse
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -28,7 +28,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import appstatus, backup, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, rules, importer, localrt, picturebin, portrait_import, prompting, providers, savepoints, store, tracker, usage
+from . import appstatus, backup, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, rules, importer, localrt, picturebin, portrait_import, prompting, providers, savepoints, scrub, store, tracker, usage
 
 ROOT = Path(__file__).resolve().parent.parent
 # ---------------- keep-warm: refresh Claude's prompt cache while you're away ----------------
@@ -7796,20 +7796,13 @@ def export_pack(sid: str, pictures: str = "all", avatar: int = 0, webp: int = 0)
             varc = str(Path(arc).with_suffix(vf.suffix))
             meta["videos"].append({"for": arc, "file": varc})
             files.append((varc, vf))
-    blobs: dict[str, bytes] = {}
+    webps: dict[str, bytes] = {}
     if webp:     # smaller package: pictures as WebP (high quality); the references inside story.json follow the new names
-        from PIL import Image
         renamed = {}
         for arc, f in files:
-            if f.suffix.lower() in (".png", ".jpg", ".jpeg"):
-                try:
-                    with Image.open(f) as im:
-                        out = io.BytesIO()
-                        im.convert("RGBA" if "A" in im.getbands() else "RGB").save(out, "WEBP", quality=90, method=4)
-                    renamed[arc] = str(Path(arc).with_suffix(".webp"))
-                    blobs[renamed[arc]] = out.getvalue()
-                except Exception:
-                    pass
+            if f.suffix.lower() in (".png", ".jpg", ".jpeg") and (small := _pack_webp(f)):
+                renamed[arc] = str(Path(arc).with_suffix(".webp"))
+                webps[renamed[arc]] = small
         def swap(o):
             if isinstance(o, dict):
                 return {k: swap(v) for k, v in o.items()}
@@ -7818,16 +7811,37 @@ def export_pack(sid: str, pictures: str = "all", avatar: int = 0, webp: int = 0)
             return renamed.get(o, o) if isinstance(o, str) else o
         meta = swap(meta)
         files = [(renamed.get(arc, arc), f) for arc, f in files]
-    buf = io.BytesIO()
+    buf, left_out = io.BytesIO(), []
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("story.json", json.dumps(meta, indent=2, ensure_ascii=False))
-        for arc, f in files:
-            if arc in blobs:
-                z.writestr(arc, blobs[arc])
-            else:
-                z.write(f, arc)
+        for arc, f in files:      # every picture and video goes in as a cleaned copy (the files in data/ are only read): nothing hidden inside them is shared
+            try:
+                z.writestr(arc, scrub.clean(webps[arc] if arc in webps else f.read_bytes()))
+            except (scrub.ScrubError, OSError):
+                left_out.append(arc)          # a file that cannot be cleaned is not shared at all; the player is told
     name = _slug(s["title"])[:40] or "story"
-    return Response(buf.getvalue(), media_type="application/zip", headers={"Content-Disposition": f'attachment; filename="{name}-pack.zip"'})
+    headers = {"Content-Disposition": f'attachment; filename="{name}-pack.zip"'}
+    if left_out:
+        headers["X-Pack-Left-Out"] = str(len(left_out))
+        headers["X-Pack-Left-Out-Files"] = quote(", ".join(left_out[:12]))
+    return Response(buf.getvalue(), media_type="application/zip", headers=headers)
+
+
+def _pack_webp(f: Path) -> bytes | None:
+    """A still picture as a smaller WebP, looking the same; None to keep it as it is (an animation would become a single frame)."""
+    from PIL import Image, ImageOps
+    try:
+        with Image.open(f) as im:
+            if getattr(im, "is_animated", False):
+                return None
+            profile = im.info.get("icc_profile") if im.mode in ("RGB", "RGBA", "P") else None      # its colour profile (not one made for print or grey)
+            turned = ImageOps.exif_transpose(im)          # a sideways camera photo is turned upright, as the note saying so is not kept
+            out = io.BytesIO()
+            turned.convert("RGBA" if ("A" in turned.getbands() or "transparency" in turned.info) else "RGB").save(
+                out, "WEBP", quality=90, method=4, **({"icc_profile": profile} if profile else {}))
+        return out.getvalue()
+    except Exception:
+        return None
 
 
 APP_VERSION = (APP_DIR.parent / "VERSION").read_text(encoding="utf-8").strip() if (APP_DIR.parent / "VERSION").exists() else "0"

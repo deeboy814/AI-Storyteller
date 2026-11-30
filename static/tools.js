@@ -354,7 +354,7 @@ function showExport() {
   $("xSnaps").onclick = () => showBackups(story.id);
   $("xAll").onclick = () => showSettings("Backup");
   $("xText").onclick = () => window.open(`/api/stories/${story.id}/export`, "_blank");
-  $("xPack").onclick = () => { window.location = `/api/stories/${story.id}/pack?pictures=${$("xPics").value}&avatar=${$("xAv").checked ? 1 : 0}&webp=${$("xWebp").checked ? 1 : 0}`; };
+  $("xPack").onclick = (e) => downloadPack(`/api/stories/${story.id}/pack?pictures=${$("xPics").value}&avatar=${$("xAv").checked ? 1 : 0}&webp=${$("xWebp").checked ? 1 : 0}`, e.target);
   $("xUpd").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const parts = [...document.querySelectorAll(".upPart:checked")].map((x) => x.value).join(",");
@@ -367,6 +367,19 @@ function showExport() {
     e.target.value = "";
   };
   $("xHtml").onclick = () => exportHtml($("xStatus").checked, (t) => { $("xProg").textContent = t; });
+}
+// Download a story package. The app takes the hidden data out of every picture and video in it; one it cannot clean is left out, and we say so.
+async function downloadPack(url, btn) {
+  const label = btn.textContent; btn.disabled = true; btn.textContent = "Preparing…";
+  try {
+    const r = await fetch(url);
+    if (!r.ok) { let t = (await r.text()) || r.statusText; try { t = JSON.parse(t).detail || t; } catch (e) { /* plain text */ } throw new Error(t); }
+    const name = ((r.headers.get("content-disposition") || "").match(/filename="([^"]+)"/) || [])[1] || "story-pack.zip";
+    const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    const n = Number(r.headers.get("x-pack-left-out") || 0);
+    if (n) alert(`The package was downloaded, but ${n} picture or video file${n > 1 ? "s were" : " was"} left out: the app could not remove the hidden data from ${n > 1 ? "them" : "it"} (damaged, or an unusual kind of file).\n\n${decodeURIComponent(r.headers.get("x-pack-left-out-files") || "")}${n > 12 ? ", …" : ""}`);
+  } catch (err) { alert("Could not make the package: " + err.message); }
+  btn.disabled = false; btn.textContent = label;
 }
 async function shrinkImage(src, max = 720) {
   try {

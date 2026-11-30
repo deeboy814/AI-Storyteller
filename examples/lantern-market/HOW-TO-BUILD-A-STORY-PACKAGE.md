@@ -167,12 +167,12 @@ A ready-made player character that fits the world: name, gender, age, looks, per
 **Settings → Libraries & backup → Export this story → Story package:**
 - **All pictures** (or one per character for a smaller file);
 - tick **Include my avatar sheet as a starter character**;
-- tick **Smaller file: save pictures as WebP** to make the file several times smaller. This also leaves behind hidden information that picture makers such as ComfyUI put inside picture files (the prompt and workflow). Without it, pictures are copied exactly as they are;
+- tick **Smaller file: save pictures as WebP** to make the file several times smaller (animated PNG pictures stay as they are, so they keep moving);
 - **Download package.**
 
 Turns, memory, notes, usage and API keys are never included.
 
-**Before you share:** videos made with ComfyUI can carry the prompt and workflow hidden inside the video file, and the app copies videos as they are (the WebP box does not change them). If that matters, leave the video out or clean the file with a video tool first.
+**Before you share:** picture makers such as ComfyUI save the prompt and workflow inside their pictures and videos, and cameras and editors add details of their own. The app takes this hidden information out of every picture and video it puts in a package, with or without the WebP box; your own files stay as they are. A file it cannot clean (damaged, or an unusual kind) is left out, and the app tells you which. This covers hidden information only: still look through what can be seen and read, such as the pictures themselves, file and mood names, labels and your texts. It also applies only to packages the app makes: if you add or swap files inside the .zip by hand, they are shared exactly as they are.
 
 ## 12. Lore entries (🧰 tools panel → 📚 Lore library)
 

@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.9.1
+**A privacy fix for shared story packages, plus two smaller fixes**
+
+### Fixed
+
+- **Story packages no longer carry hidden data.** Picture makers such as ComfyUI save your prompt and workflow inside their pictures and videos, and cameras and editors add details of their own. The app now takes this hidden data out of every picture and video it puts in a story package, whether or not *Smaller file (WebP)* is ticked. Nothing is re-compressed unless you tick WebP, pictures look and move as before, videos play as before, and your own files are not changed. If a file is damaged or of an unusual kind and cannot be cleaned, it is left out of the package and the app tells you which.
+- **The WebP option could stop an animated PNG moving** (it saved only the first frame), and could lose the see-through parts of some pictures. Animated PNGs now stay as PNG.
+- **Hand-written story event ids with hyphens** (in a package's `story.json`) broke chains of events on import.
+
+### If you have shared a package before
+
+- **Export it again with this version.** Packages made with 1.9.0 or earlier may still carry the hidden data in their videos, and in their pictures if WebP was not ticked. Replace any copy you can; the app cannot change copies other people already have.
+- Pictures or videos you add or swap inside a `.zip` by hand are not cleaned.
+- If a story you imported earlier has a follow-up event that never starts because of the id fix above, import its package again or link the event again.
+
 ## 1.9.0
 **Character cards, a picture gallery, kept saves, much smaller backups, a Do / Say / Story switch, timed story events and many fixes**
 
