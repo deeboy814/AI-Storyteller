@@ -29,11 +29,24 @@ async function showLibrary(tab, opts = {}) {
   modal(`<h2>📚 Library</h2>
     <div class="tabs">${Object.keys(grids).map((t) => `<button class="tab libtab ${t === libTab ? "on" : ""}" data-tab="${t}">${t} (${counts[t]})</button>`).join("")}</div>
     <p class="hint">${hint[libTab]}</p>
-    <div class="cardgrid">${grids[libTab].join("")}<button class="charcard addcard" id="libNew"><div class="noart">${newLabel[libTab]}</div></button></div>
+    <div class="cardgrid">${grids[libTab].join("")}<button class="charcard addcard" id="libNew"><div class="noart">${newLabel[libTab]}</div></button>${libTab === "Characters" ? '<button class="charcard addcard" id="libCard" title="A SillyTavern or Chub character card: a PNG picture with the character inside, or a JSON file"><div class="noart">📇 Import a character card</div></button><input type="file" id="libCardFile" accept=".png,.json,image/png,application/json" hidden>' : ""}</div>
     <div class="actions"><button id="mClose">${castPick && libTab === "Characters" && typeof showCast === "function" ? "← Cast" : "Close"}</button></div>`);
   $("mClose").onclick = () => { if (castPick && libTab === "Characters" && typeof showCast === "function") showCast("Characters"); else closeModal(); };
   document.querySelectorAll(".libtab").forEach((b) => b.onclick = () => showLibrary(b.dataset.tab, opts));
   const edit = (kind, id) => (kind === "av" ? showAvatarEditor(id) : kind === "ch" ? showCastLibraryEditor(id, opts) : showSpeciesLibraryEditor(id, opts));
+  if ($("libCard")) {
+    $("libCard").onclick = () => $("libCardFile").click();
+    $("libCardFile").onchange = async (e) => {
+      const f = e.target.files[0]; if (!f) return;
+      const box = $("libCard").querySelector(".noart"); box.textContent = "Reading the card…";
+      try {
+        const r = await fetch("/api/cast-library/import-card", { method: "POST", headers: { "content-type": "application/octet-stream" }, body: f });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || "The card could not be imported.");
+        const got = await r.json();
+        await showCastLibraryEditor(got.entry.id, { ...opts, cardNotes: got.notes });
+      } catch (err) { alert(err.message); showLibrary("Characters", opts); }
+    };
+  }
   $("libNew").onclick = () => edit({ Avatars: "av", Characters: "ch", Species: "sp" }[libTab], null);
   document.querySelectorAll(".libcard").forEach((el) => {
     const open = (e) => { if (e.target.closest("button")) return; edit(el.dataset.kind, el.dataset.id); };

@@ -134,6 +134,9 @@ function sceneHtml(t, i) {
 
 // After a new "normal 1": offer to delete the character's other pictures and redraw them all from the new face. Returns true if it ran.
 async function offerRedrawAll(ch, onProgress) {
+  // if the new Normal 1 replaced one, the player compares them first: redrawing the rest only makes sense when the new face was the one kept
+  if (window.compareSettled && (await compareSettled(ch.slug, "normal 1")) !== "new") return false;
+  ch = (story.cast || []).find((x) => x.slug === ch.slug) || ch;
   const others = Object.keys(ch.moods || {}).filter((m) => m !== "normal 1");
   if (!others.length) return false;
   if (!confirm(`${ch.name} has ${others.length} other picture${others.length > 1 ? "s" : ""} (${others.slice(0, 6).join(", ")}${others.length > 6 ? "…" : ""}).\n\nRedraw them all to match the new Normal 1?\n\nOK moves their other usual pictures and earlier versions to the picture bin, then redraws them (outfit, place and extra pictures stay). Cancel keeps them as they are.`)) return false;
@@ -696,8 +699,8 @@ function showCharacter(slug, tab = "Bio") {
         <label>How they look <small class="hint">(what the artist is told: age, hair, eyes, build, clothing, distinctive features)</small></label><textarea class="short" id="chApp" rows="3">${esc(c.appearance)}</textarea>
         <label>Face in words <small class="hint">(optional. Picture makers that cannot take reference pictures, like UnCanny, only know a face from words: this is put first in every picture prompt, so the face stays the same. Hair colour belongs here too)</small></label><textarea class="short" id="chFace" rows="3" placeholder="e.g. oval face, soft jawline, dark brown almond eyes, straight thin brows, small nose, full lips, fair skin, shoulder-length dark brown bob with straight bangs">${esc(c.face || "")}</textarea>
         ${isNew ? "" : '<div class="actions" style="justify-content:flex-start;margin:2px 0 6px"><button id="chFaceWrite" type="button" title="A helper model that can see pictures describes their face from their normal picture. Nothing is saved until you press Save.">👁 Describe the face from their picture</button><span class="hint" id="chFaceNote"></span></div>'}
-        ${!isNew && ((config.image_providers || []).find((x) => x.type === "comfyui") || {}).anima_ref && (c.moods || {})["normal 1"] ? `<label>Same face: head cut for outfits <small class="hint">(outfit pictures copy only this part of “normal 1”. It should show the whole head and hair and as little clothing as possible. Saved when you let go of the slider.)</small></label>
-        <div class="actions" style="justify-content:flex-start;align-items:flex-start;gap:10px;margin:2px 0 6px"><img id="chFaceCropImg" alt="Head cut used for outfit pictures" style="width:110px;border-radius:8px" src="/api/stories/${story.id}/cast/${encodeURIComponent(c.slug)}/face-crop?bottom=${c.face_crop || 0.4}&v=${encodeURIComponent(c.moods["normal 1"])}"><input id="chFaceCrop" type="range" min="0.2" max="0.9" step="0.02" value="${c.face_crop || 0.4}" aria-label="How far down the head cut reaches" style="max-width:260px"></div>` : ""}
+        ${!isNew && ((config.image_providers || []).find((x) => x.type === "comfyui") || {}).anima_ref && (c.moods || {})["normal 1"] ? `<label>Same face: head cut <small class="hint">(outfit, action, Right now and one-character scene pictures copy only this part of “normal 1”. It should show the whole head and hair and as little clothing as possible. Saved when you let go of the slider.)</small></label>
+        <div class="actions" style="justify-content:flex-start;align-items:flex-start;gap:10px;margin:2px 0 6px"><img id="chFaceCropImg" alt="Head cut used for the same face" style="width:110px;border-radius:8px" src="/api/stories/${story.id}/cast/${encodeURIComponent(c.slug)}/face-crop?bottom=${c.face_crop || 0.4}&v=${encodeURIComponent(c.moods["normal 1"])}"><input id="chFaceCrop" type="range" min="0.2" max="0.9" step="0.02" value="${c.face_crop || 0.4}" aria-label="How far down the head cut reaches" style="max-width:260px"></div>` : ""}
         <label>Face LoRA <small class="hint">(optional. A LoRA trained on this character's face, from ComfyUI's loras folder. It is added whenever ComfyUI draws them: pictures, scenes and the Now card. It only works with the kind of model it was trained for)</small></label>
         <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;gap:6px;margin:2px 0 6px"><select id="chFaceLora" style="max-width:320px"><option value="">(none)</option></select><input id="chFaceLoraSt" type="number" step="0.05" min="-2" max="2" value="${esc(String(c.face_lora_strength ?? 1))}" style="width:80px" title="Strength: 0.7 to 1.0 is usual"><input id="chFaceTrig" value="${esc(c.face_trigger || "")}" placeholder="trigger words (filled in from the LoRA)" style="max-width:220px"></div>
         <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button id="chAppSuggest" ${isNew ? "disabled" : ""}>Suggest from the story</button></div></div></div>
@@ -709,7 +712,7 @@ function showCharacter(slug, tab = "Bio") {
       <div id="chPromptLines"></div><div class="aStatus hint" id="chStatus"></div>
       ${isNew || (story.cast || []).length < 2 ? "" : `<div class="aiBox"><b>Same person as another character?</b> <small class="muted">If the story ended up with this character twice (for example under a nickname and under their full name), fold this entry into the right one: its name becomes an “also called” name there, and its pictures, key events and side-panel row move over.</small>
         <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><select id="chMergeSel">${(story.cast || []).filter((x) => x.slug !== slug).map((x) => `<option value="${esc(x.slug)}">${esc(x.name)}</option>`).join("")}</select><button id="chMerge">Merge ${esc(c.name)} into them</button></div></div>`}
-      <div class="actions">${isNew ? "" : '<button id="chToLib" title="Keep a copy of this character (description and normal picture) in the Character library, so any story can use them">👥 Save to library</button><button class="danger" id="chRemove">Remove character</button><span style="flex:1"></span>'}<button class="primary" id="chSave">${isNew ? "Create character" : "Save"}</button></div></div>
+      <div class="actions">${isNew ? "" : '<button id="chToLib" title="Keep a copy of this character (description and normal picture) in the Character library, so any story can use them">👥 Save to library</button><button id="chCard" title="Export them as a character card for SillyTavern, Chub and other apps: saved name, looks, face, personality and bio, with their normal picture. Key events and other things from play are left out.">📇 Export card…</button><button class="danger" id="chRemove">Remove character</button><span style="flex:1"></span>'}<button class="primary" id="chSave">${isNew ? "Create character" : "Save"}</button></div></div>
 
     <div id="chEvents" class="hidden">
       <p class="hint">Important moments for ${esc(c.name || "this character")}. New ones are added automatically after each reply (change this in 📝 Story → ⚙ Writing &amp; panel → Key events); you can edit, delete or add your own.</p>
@@ -724,7 +727,7 @@ function showCharacter(slug, tab = "Bio") {
         <select id="imSet"><option value="basic">Basic set</option><option value="extended">Extended set</option>${categorySetOptions("All: ")}<option value="match">Images my other characters have</option></select><button id="imSetGo">Draw the set</button><button id="imLabel" title="A helper model that can see pictures names the expression on each generically named picture (normal 2, normal 3…), so the narrator's mood tags can pick them">🏷 Name expressions</button></div>
       <div class="castact" style="margin:6px 0"><label for="imMood" class="hint" style="margin:0 4px 0 0">Picture name:</label><input id="imMood" value="normal 1" size="12" title="What this picture is called (its mood): used when drawing and when you upload your own"><button id="imDraw">Draw this one with AI</button><label class="btnlike" title="Use your own picture under this name">📁 Upload my own…<input type="file" id="imFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label></div>
       <div class="aStatus hint" id="imStatus"></div>
-      <div class="actions imcatBar" style="justify-content:flex-start;margin:0 0 4px"><button type="button" id="imMinAll" class="x">Minimize all</button><button type="button" id="imMaxAll" class="x">Expand all</button><span style="flex:1"></span>${isNew ? "" : '<button type="button" id="imBin" class="x" title="Pictures and videos you removed or replaced are kept here for 30 days">🗑 Picture bin</button>'}</div>
+      <div class="actions imcatBar" style="justify-content:flex-start;margin:0 0 4px"><button type="button" id="imMinAll" class="x">Minimize all</button><button type="button" id="imMaxAll" class="x">Expand all</button><span style="flex:1"></span>${isNew ? "" : '<label class="chk imcompare" title="When a new picture takes the place of one, show both side by side and ask which to keep (remembered on this device)"><input type="checkbox" id="imCompare"> Compare after replacing</label>'}${isNew ? "" : '<button type="button" id="imGallery" class="x" title="See all their pictures in one place: filter them, then move, copy or delete several at once">🗂 Gallery &amp; select</button><button type="button" id="imChart" class="x" title="A chart of which pictures they have, by outfit and place: press a gap to draw it">📊 Missing pictures</button><button type="button" id="imBin" class="x" title="Pictures and videos you removed or replaced are kept here for 30 days">🗑 Picture bin</button>'}</div>
       <div id="imGrid" data-slug="${esc(slug)}">${moodChips()}</div>
       <div id="imEarlierVids"></div>
       ${isNew ? "" : '<div id="imExtras">' + extrasPanel() + "</div>"}
@@ -844,6 +847,16 @@ function showCharacter(slug, tab = "Bio") {
       catch (err) { status("chStatus", err.message); }
       e.target.disabled = false;
     };
+    $("chCard").onclick = () => {
+      if ($("chCardRow")) { $("chCardRow").remove(); return; }
+      $("chCard").closest(".actions").insertAdjacentHTML("afterend", `<div class="cardout" id="chCardRow"><b>📇 Export ${esc(c.name)} as a character card</b><div class="hint">Holds their saved name, looks, face, personality and bio${(c.moods || {})["normal 1"] ? ", with their “normal 1” picture" : ""}; key events and other things from play are left out. Read the bio first if you will share it: it may mention things from your story.</div>
+        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" data-fmt="png">PNG card</button><button type="button" data-fmt="json">JSON file</button></div></div>`);
+      $("chCardRow").querySelectorAll("[data-fmt]").forEach((b) => b.onclick = async () => {
+        try { await saveCard(`/api/stories/${story.id}/cast/${encodeURIComponent(slug)}/card?format=${b.dataset.fmt}`); status("chStatus", "Card downloaded."); }
+        catch (err) { status("chStatus", err.message); }
+      });
+      $("chCardRow").scrollIntoView({ block: "nearest" });
+    };
     $("chRemove").onclick = async () => {
       if (!confirm(`Remove ${c.name} and all their pictures from this story?`)) return;
       story = await api(`/stories/${story.id}/cast`, { method: "PUT", body: { cast: castPayload(null).filter((x) => x.slug !== slug) } }); renderAll(); showCast();
@@ -908,7 +921,7 @@ function showCharacter(slug, tab = "Bio") {
       if (nm === null) { e.target.value = ""; return; }
       $("imMood").value = nm.trim() || "normal 1";
       const res = await fetch(`/api/stories/${story.id}/cast/${slug}/mood/${encodeURIComponent(($("imMood").value || "normal 1").trim())}`, { method: "POST", headers: { "content-type": f.type }, body: f });
-      if (!res.ok) alert((await res.json().catch(() => ({}))).detail || "Upload failed"); else story = await res.json();
+      if (!res.ok) alert((await res.json().catch(() => ({}))).detail || "Upload failed"); else { story = await res.json(); if (window.offerCompare) offerCompare(res.headers.get("x-picture-replaced")); }
       refresh("Images");
     };
     if ((story.art || {}).extended_moods && $("imSet")) $("imSet").value = "extended";   // the story's default set (Art → Style & options)
@@ -926,6 +939,9 @@ function showCharacter(slug, tab = "Bio") {
       refresh("Images");
     };
     if ($("imBin")) $("imBin").onclick = () => showPictureBin(() => showCharacter(slug, "Images"));
+    if ($("imCompare") && window.compareWanted) { $("imCompare").checked = compareWanted(); $("imCompare").onchange = (e) => setCompareWanted(e.target.checked); }
+    if ($("imGallery")) $("imGallery").onclick = () => showGallery(slug);
+    if ($("imChart")) $("imChart").onclick = () => showMissingChart(slug);
     if ($("imAnimAll")) $("imAnimAll").onclick = (e) => animateAll(slug, e.target, $("imAnimNote"));
     if ($("imDelAll")) $("imDelAll").onclick = (e) => busy(e.target, "Deleting…", async () => {
       const n = Object.keys(c.moods || {}).length + Object.values(c.alts || {}).reduce((t, a) => t + a.length, 0);
@@ -992,7 +1008,7 @@ function showCharacter(slug, tab = "Bio") {
           else if (e.target.classList.contains("ofup") && e.target.files[0]) {
             const f = e.target.files[0], r = await fetch(`/api/stories/${story.id}/cast/${slug}/outfit-pic/${encodeURIComponent(e.target.dataset.o)}/${encodeURIComponent(e.target.dataset.m)}`, { method: "POST", headers: { "content-type": f.type }, body: f });
             if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-            story = await r.json(); refresh("Images");
+            story = await r.json(); if (window.offerCompare) offerCompare(r.headers.get("x-picture-replaced")); refresh("Images");
           }
         } catch (err) { status("ofStatus", err.message); }
       });
@@ -1038,7 +1054,7 @@ function showCharacter(slug, tab = "Bio") {
           else if (e.target.classList.contains("plup") && e.target.files[0]) {
             const f = e.target.files[0], r = await fetch(`/api/stories/${story.id}/cast/${slug}/place-pic/${encodeURIComponent(e.target.dataset.k)}/${encodeURIComponent(e.target.dataset.m)}`, { method: "POST", headers: { "content-type": f.type }, body: f });
             if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
-            story = await r.json(); refresh("Images");
+            story = await r.json(); if (window.offerCompare) offerCompare(r.headers.get("x-picture-replaced")); refresh("Images");
           }
         } catch (err) { status("plStatus", err.message); }
       });
@@ -1160,7 +1176,7 @@ function videoSettingsHtml(cfg) {
   if (!p) return "";
   const adultOk = typeof story === "undefined" || !story || story.nsfw;
   return `<h3>Same face (Anima models)</h3><div id="faceRefSec">
-    <label class="chk top"><input type="checkbox" data-f="anima_ref" ${p.anima_ref ? "checked" : ""}><span><b>Keep the same face as “normal 1”</b><span class="hint">Local portraits drawn with an Anima model (Anima, Vivid Gloom) copy the face from the character's “normal 1” picture. The usual look uses the whole picture, so its clothes carry over too; outfits use only the head (adjust the cut on the character's Bio tab). Adult pictures, scene pictures and “normal 1” itself are drawn as before. Each picture takes about twice as long. The adapter file is for non-commercial use only. App-wide.</span><span class="hint" id="faceRefNote"></span></span></label></div>
+    <label class="chk top"><input type="checkbox" data-f="anima_ref" ${p.anima_ref ? "checked" : ""}><span><b>Keep the same face as “normal 1”</b><span class="hint">Local pictures drawn with an Anima model (Anima, Vivid Gloom) copy the face from the character's “normal 1” picture. The usual look uses the whole portrait, so its clothes carry over too. Outfits, action pictures, Right now pictures and scene pictures showing one character use only the head (adjust the cut on the character's Bio tab). Adult pictures, scenes with more than one person and “normal 1” itself are drawn as before. Each picture takes about twice as long. The adapter file is for non-commercial use only. App-wide.</span><span class="hint" id="faceRefNote"></span></span></label></div>
     <h3>Video generation (🎬 Animate)</h3><div id="vidSecEvery">
     <div class="hint">Turns one picture into a short looping clip with ComfyUI. App-wide. The model and LoRAs here are for everyday pictures; adult ones can have their own under <b>Adult (NSFW) videos</b>.</div>
       <label class="chk"><input type="checkbox" data-f="video_auto" ${p.video_auto ? "checked" : ""}> Animate every new picture automatically</label>
@@ -1358,11 +1374,7 @@ function imageSettingsHtml(cfg) {
     <h3>Image categories</h3>
     <div class="actions" style="justify-content:flex-start"><button id="imMoodTypes" type="button">🗂 Image categories…</button><span class="hint">Rename the categories (Expressions, Actions, Positions, Finishes, Other adult), add your own, and edit what each picture draws. Every category is also a batch set. Shows the exact prompt for each.</span></div>
     <h3>Pictures drawn for a new character</h3>
-    <div class="hint">After you pick a face for a new character, the app can draw more pictures of them from these lists, one picture type per line. Add your own anywhere: type a name (<code>blushing</code>) or a name with what to draw (<code>blushing: embarrassed, red cheeks, hand over mouth</code>). The narrator is told to use the pictures in these sets before asking for anything new; if it does ask for a new one and you draw it, it is added to the end of the Extended set automatically. Built-in types: normal, smile, shy, surprise, sulky, fear, sad, angry, scorn, despair, combat, cute, dead, zombie. Numbers (<code>smile 2</code>) make a second version.</div>
-    <div class="grid2" style="grid-template-columns:1fr 1fr"><div class="field"><label>Basic set</label><textarea class="short" id="msBasic" rows="6">${esc(((cfg.mood_sets || {}).basic || []).map((m) => (cfg.mood_looks || {})[m.replace(/\s*\d+$/, "")] ? m + ": " + cfg.mood_looks[m.replace(/\s*\d+$/, "")] : m).join("\n"))}</textarea></div>
-      <div class="field"><label>Extended set</label><textarea class="short" id="msExt" rows="6">${esc(((cfg.mood_sets || {}).extended || []).map((m) => (cfg.mood_looks || {})[m.replace(/\s*\d+$/, "")] ? m + ": " + cfg.mood_looks[m.replace(/\s*\d+$/, "")] : m).join("\n"))}</textarea></div>
-    </div>
-    <div class="hint">Every image category (Expressions, Actions, Positions, Finishes…) is a batch set of its own, listed as “All: …” wherever you pick what to draw. Rename, add or change categories under <b>Image categories</b> above.</div>
+    <div class="actions" style="justify-content:flex-start"><button id="imDrawSets" type="button">📋 Draw sets…</button><span class="hint">The Basic and Extended lists of pictures the app can draw after you pick a face for a new character.</span></div>
     <h3>Picture services</h3>
     <div class="hint">Click a service to open its settings. The model you pick here is the same one chosen at the top of this page (changing either changes both). Model names change often: if one stops working, pick another from the list, then use Test.</div>
     <div id="iprovs">${[...provs.keys()].sort((x, y) => { const o = ["gemini", "xai", "openai", "comfyui"], f = (k) => { const n = o.indexOf(provs[k].id); return n < 0 ? 9 : n; }; return f(x) - f(y); }).map((i) => imgProvCard(provs[i], i)).join("")}</div>
@@ -1514,6 +1526,7 @@ function modelFamily(id) {
 function bindImageSettings(cfg, picker) {
   const cardOf = (pid) => document.querySelector(`.iprov[data-pid="${pid}"]`);
   if ($("imMoodTypes")) $("imMoodTypes").onclick = () => showMoodTypes(null);
+  if ($("imDrawSets")) $("imDrawSets").onclick = () => { if (modalDirty && !confirm("Leave without saving the changes on this page?")) return; showDrawSets(); };
   if ($("imgBgOn")) {   // separate backdrop maker (FLUX): the box only shows when the player wants it
     $("imgBgOn").onchange = () => $("imgBgBox").classList.toggle("hidden", !$("imgBgOn").checked);
     // The workflow box follows the model: picking a model fills in the built-in workflow that suits it (FLUX.2, Chroma, Qwen-Image, or an ordinary checkpoint).
@@ -1693,15 +1706,6 @@ function bindImageSettings(cfg, picker) {
   return sync;
 }
 function collectImageSettings(cfg) {
-  const looks = {};
-  const lines = (id) => $(id).value.split("\n").map((x) => x.trim()).filter(Boolean).map((x) => {
-    const i = x.indexOf(":");   // "name: what to draw"
-    const name = (i < 0 ? x : x.slice(0, i)).trim().toLowerCase();
-    if (i >= 0 && x.slice(i + 1).trim()) looks[name.replace(/\s*\d+$/, "")] = x.slice(i + 1).trim();
-    return name;
-  }).filter(Boolean);
-  cfg.mood_sets = { ...(cfg.mood_sets || {}), basic: lines("msBasic"), extended: lines("msExt") };
-  cfg.mood_looks = looks;
   cfg.image_max_refs = +$("imgRefs").value || 0;
   if ($("imgBgOn")) cfg.image_bg = { on: $("imgBgOn").checked, model: $("imgBgModel").value, workflow: $("imgBgFlow").value.trim() };
   if ($("imgNsOn") && typeof story !== "undefined" && story) cfg.image_nsfw = { ...(cfg.image_nsfw || {}), types: $("imgNsTypes").value.trim() };   // in a story the maker is the story's own (saved as it changes); only the app-wide word list lives here

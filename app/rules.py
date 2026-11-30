@@ -81,6 +81,21 @@ def key_events(text: str, limit: int = 6) -> list[str]:
     return out[:limit]
 
 
+# ---------------- warnings the player marked "this is fine" ----------------
+def ok_key(issue: str) -> str:
+    """What makes two warnings "the same one" after the player said it is fine: the wording without the numbers (or the mood, or the quoted notification), which
+    change from reply to reply. Names, labels and colours stay, so another character, label or colour is still reported."""
+    k = " ".join(str(issue or "").split()).lower()
+    k = re.sub(r"\s*\(mood: [^)]*\)", "", k)
+    k = re.sub(r"^a number changed \(.*\) but there is no status line\.$", "a number changed but there is no status line.", k)
+    return re.sub(r"-?\d[\d,.]*\d|-?\d", "#", k)
+
+
+def is_ok(story: dict, issue: str) -> bool:
+    key = ok_key(issue)
+    return any(x.get("key") == key for x in story.get("check_ok") or [])
+
+
 def check(story: dict, idx: int) -> list[str]:
     """Format and number slips in the reply at index idx, found without an AI. Returns short sentences (at most 4); empty when all is well or the story prompt
     does not describe a status line."""
@@ -135,7 +150,7 @@ def check(story: dict, idx: int) -> list[str]:
         issues += lint(story, idx)
     except Exception:
         pass
-    return issues[:5]
+    return [i for i in issues if not is_ok(story, i)][:5]
 
 
 def _spend_targets(story: dict) -> list[dict]:
@@ -407,8 +422,10 @@ def lint(story: dict, idx: int) -> list[str]:
     for m in re.finditer(r"\[\[([^/\]\n]+)/([^\]]*)\]\]|portrait:([^/)\n]+)/([^)\n]*)", text):
         nm, mood = (m.group(1) or m.group(3) or "").strip(), (m.group(2) or m.group(4) or "").strip().lower()
         if nm.lower() in dead and not re.match(r"(dead|zombie)", mood):
-            out.append(f"{nm} is shown as dead in the side panel but speaks here (mood: {mood or 'normal'}).")
-            break
+            found = f"{nm} is shown as dead in the side panel but speaks here (mood: {mood or 'normal'})."
+            if not is_ok(story, found):
+                out.append(found)
+                break
     # 2. a name that looks like a misspelling of a cast member
     known = {c["name"].lower() for c in cast} | {c["name"].lower().split()[0] for c in cast} | {a.lower() for c in cast for a in c.get("aka") or []}
     pn = ((story.get("avatar") or {}).get("name") or story.get("player_name") or "").lower()
@@ -421,8 +438,10 @@ def lint(story: dict, idx: int) -> list[str]:
         best = max(((difflib.SequenceMatcher(None, low, k).ratio(), k) for k in known if len(k) >= 4), default=(0, ""))
         if best[0] >= 0.8 and best[1]:
             real = next((c["name"] for c in cast if best[1] in (c["name"].lower(), c["name"].lower().split()[0])), best[1].title())
-            out.append(f"'{nm}' looks like a misspelling of {real}.")
-            break
+            found = f"'{nm}' looks like a misspelling of {real}."
+            if not is_ok(story, found):
+                out.append(found)
+                break
     # 3. eye or hair colour that contradicts the character's card
     for c in cast:
         first = c["name"].split()[0]
@@ -435,7 +454,10 @@ def lint(story: dict, idx: int) -> list[str]:
                     continue
                 cols = {_norm(m.group(1)) for m in re.finditer(r"\b(" + "|".join(sorted(_COLORS)) + r")\b(?:[- ]\w+){0,2}?[- ]" + part + r"\b", sent, re.IGNORECASE)}
                 if cols and not (cols & want):
-                    out.append(f"{first}'s {part[:-1] if part == 'eyes' else part} are {'/'.join(sorted(cols))} here, but their card says {'/'.join(sorted(want))}.".replace("eye are", "eyes are"))
+                    found = f"{first}'s {part[:-1] if part == 'eyes' else part} are {'/'.join(sorted(cols))} here, but their card says {'/'.join(sorted(want))}.".replace("eye are", "eyes are")
+                    if is_ok(story, found):
+                        continue
+                    out.append(found)
                     break
             else:
                 continue

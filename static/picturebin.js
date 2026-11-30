@@ -12,6 +12,7 @@
       story = r.story;
       if (window.refreshVideos) await refreshVideos();
       renderAll();
+      if (window.galleryRefresh) galleryRefresh();
       if (document.getElementById("imGrid") && !document.getElementById("modal").classList.contains("hidden")) {
         const open = document.getElementById("imGrid").dataset.slug || r.slugs[0];
         if ((story.cast || []).some((c) => c.slug === open)) showCharacter(open, "Images");

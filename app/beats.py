@@ -1,6 +1,7 @@
 """Story beats: the key events a story schedules (read from its prompt, or added by the player), kept by the app and sent to the narrator at the right time.
 
-A beat has a trigger tied to the side panel ("Day reaches 7"), to the number of moves played ("move 12"), or "on my next move". When a beat becomes due it is added,
+A beat has a trigger tied to the side panel ("Day reaches 7"), to the number of moves played ("move 12"), to the world clock ("when it is night",
+"when the clock reaches 21:00"), or "on my next move". When a beat becomes due it is added,
 invisibly, to the player's move for that request only (never to the story text), and it keeps being sent for a few moves (`hold`) so the narrator does not forget it.
 The next beats are also named as "coming up (do not reveal)", so the narrator steers toward them instead of drifting off the plot.
 State lives in story["beats"]: {"on", "hold", "lookahead", "extracted", "items": [...]}; a beat's `fired` is the move number it first went out on."""
@@ -10,7 +11,8 @@ import uuid
 from . import tracker
 
 OPS = (">=", "=")
-SPECIAL = ("turn", "next", "")       # trigger fields besides side-panel fields: move number, next move, none yet
+SPECIAL = ("turn", "next", "clock", "")       # trigger fields besides side-panel fields: move number, next move, time of day, none yet
+PARTS = {"dawn": 5 * 60, "morning": 7 * 60, "midday": 11 * 60, "afternoon": 14 * 60, "evening": 17 * 60, "night": 21 * 60}     # when each part of day starts (clock.part_of_day)
 MAX_ITEMS = 60
 MAX_NOW = 2                          # at most this many new beats go out in one move (a jump in the calendar does not flood the narrator)
 
@@ -40,10 +42,16 @@ def clean_item(raw: dict, old: dict | None = None) -> dict:
     op = raw.get("op", old.get("op", ">=")) if raw.get("op", old.get("op", ">=")) in OPS else ">="
     value = raw.get("value", old.get("value", ""))
     value = "" if value is None else str(value).strip()[:60]
+    if field == "clock":             # a part of day ("night") or a time ("21:00", "9 pm"); anything else is no trigger
+        from . import clock
+        low = value.lower()
+        at = clock.parse_time(low)
+        value = low if low in PARTS else clock.fmt(at) if at is not None else ""
+        op, field = "=", field if value else ""
     it = {"id": old.get("id") or raw.get("id") or uuid.uuid4().hex[:8], "title": _clip(raw.get("title", old.get("title", "")), 90),
           "text": _clip(raw.get("text", old.get("text", "")), 1500), "field": field, "op": op, "value": value,
           "source": old.get("source") or ("player" if raw.get("source") == "player" else "prompt"),
-          "off": bool(raw.get("off", old.get("off", False))), "fired": old.get("fired"), "why": _clip(raw.get("why", old.get("why", "")), 80),
+          "off": bool(raw.get("off", old.get("off", False))), "fired": old.get("fired"), "met": old.get("met"), "why": _clip(raw.get("why", old.get("why", "")), 80),
           "edited": bool(raw.get("edited", old.get("edited", False))),
           "after": re.sub(r"[^a-z0-9]", "", str(raw.get("after", old.get("after", "")) or "").lower())[:12]}    # chain: only once that event has started
     return it
@@ -68,6 +76,43 @@ def panel_value(story: dict, field: str):
     return ((story.get("tracker") or tracker.blank()).get(sec) or {}).get(k)
 
 
+def _time_before(story: dict) -> int | None:
+    """The world clock as it was when the player sent their previous move (saved with the reply to it, so Undo and Retry stay right)."""
+    from . import clock
+    replies = [t for t in story.get("turns") or [] if t.get("role") == "assistant"]
+    if not replies:
+        return None
+    was = (replies[-1].get("before") or {}).get("tracker")
+    if was is None:
+        return None
+    if isinstance(was.get("_clock"), dict):
+        return was["_clock"].get("min")
+    # no time was kept yet (the story's first reply, or the clock only just switched on): the time that move was told, worked out the same way
+    told = clock.story_time({**story, "tracker": was}, replies[:-1])
+    return told if told is not None else clock.parse_time(clock.settings(story)["start"])
+
+
+def clock_met(story: dict, value: str) -> bool:
+    """Has the world clock got to this time of day? A part of day: it is that part now, or the clock skipped past its start since the last move. A set time:
+    the clock reached or passed it since the last move (a time already gone today waits for tomorrow). False while the world clock is off."""
+    from . import clock
+    if not clock.is_on(story):
+        return False
+    now = clock.current(story)
+    mark = PARTS.get(value, clock.parse_time(value))
+    if now is None or mark is None:
+        return False
+    if value in PARTS and clock.part_of_day(now) == value:
+        return True
+    before = _time_before(story)
+    if before is None:                     # nothing to compare with: only a time reached within the last reply's worth of minutes
+        return (now - mark) % 1440 < clock.settings(story)["minutes"] if value not in PARTS else False
+    span = (now - before) % 1440
+    if span > 1200:                        # the clock was put back a little (a correction), not carried round a whole day
+        return False
+    return 0 < (mark - before) % 1440 <= span or now == mark
+
+
 def is_due(story: dict, it: dict, move_no: int) -> bool:
     if it.get("after"):          # a step in a chain: waits until the event it follows has gone out on an earlier move
         prev = next((x for x in get(story)["items"] if x["id"] == it["after"]), None)
@@ -78,6 +123,8 @@ def is_due(story: dict, it: dict, move_no: int) -> bool:
     f = it.get("field", "")
     if f == "next":
         return True
+    if f == "clock":       # once reached it stays due ("met") until sent, so a third event due on the same move is not lost when the time has moved on
+        return (it.get("met") is not None and it["met"] <= move_no) or clock_met(story, str(it.get("value", "")))
     if f == "turn":
         n = number(it.get("value"))
         return n is not None and move_no >= n
@@ -95,6 +142,9 @@ def is_due(story: dict, it: dict, move_no: int) -> bool:
 
 def order_key(story: dict, it: dict):
     f = it.get("field", "")
+    if f == "clock":
+        from . import clock
+        return (1, 100000 + (PARTS.get(it.get("value"), clock.parse_time(it.get("value"))) or 0))
     n = number(it.get("value")) if f not in ("next", "") else None
     return (0 if f == "next" else 1 if n is not None else 2, n if n is not None else 0)
 
@@ -122,6 +172,8 @@ def label_of(story: dict, it: dict) -> str:
         return "on the next move"
     if f == "turn":
         return f"at move {v}"
+    if f == "clock":
+        return f"when it is {v}" if v in PARTS else f"when the clock reaches {v}"
     if not f:
         return "no trigger yet"
     name = next((x["label"] for x in tracker.active_fields(story) if x["id"] == f), f.split(".")[-1].title())
@@ -138,9 +190,14 @@ def prepare(story: dict, move_no: int) -> str:
     for it in items:
         if it.get("fired") is not None and it["fired"] >= move_no:
             it["fired"] = None
+        if it.get("met") is not None and it["met"] >= move_no:
+            it["met"] = None
     hold = max(1, min(int(b.get("hold", 3)), 12))
     live = [it for it in items if not it.get("off")]
     ongoing = [it for it in live if it.get("fired") is not None and move_no - it["fired"] < hold]
+    for it in live:                  # note every time-of-day event the clock has now got to, also those that must wait for a later move
+        if it.get("field") == "clock" and it.get("fired") is None and it.get("met") is None and is_due(story, it, move_no):
+            it["met"] = move_no
     due = sorted((it for it in live if it.get("fired") is None and it.get("text") and is_due(story, it, move_no)), key=lambda it: order_key(story, it))[:MAX_NOW]
     for it in due:
         it["fired"] = move_no
@@ -240,7 +297,10 @@ def view(story: dict) -> dict:
     fields = [{"id": f["id"], "label": f["label"], "kind": f["kind"], "now": panel_value(story, f["id"])} for f in tracker.active_fields(story)
               if f["id"].split(".")[0] in ("scene", "me") and f["kind"] in ("text", "number", "slider", "status")]
     items = [{**it, "status": status(it, nm, b["hold"]), "when": label_of(story, it)} for it in sorted(b["items"], key=lambda i: order_key(story, i))]
-    return {"locks": [{**lk, "active": lock_active(story, lk), "when": label_of(story, {**lk, "after": ""})} for lk in b.get("locks", [])], "on": b["on"], "hold": b["hold"], "lookahead": b["lookahead"], "extracted": b["extracted"], "error": b.get("error", ""), "items": items, "fields": fields, "next_move": nm}
+    from . import clock
+    now = clock.current(story) if clock.is_on(story) else None
+    clock_view = {"on": clock.is_on(story), "now": clock.fmt(now) if now is not None else "", "part": clock.part_of_day(now) if now is not None else ""}
+    return {"clock": clock_view, "locks": [{**lk, "active": lock_active(story, lk), "when": label_of(story, {**lk, "after": ""})} for lk in b.get("locks", [])], "on": b["on"], "hold": b["hold"], "lookahead": b["lookahead"], "extracted": b["extracted"], "error": b.get("error", ""), "items": items, "fields": fields, "next_move": nm}
 
 
 EXTRACT_SYSTEM = (
@@ -250,6 +310,7 @@ EXTRACT_SYSTEM = (
     "For each event give: 'title' (at most 8 words), 'text' (one to three sentences telling the narrator what happens and what it changes, spoilers included, in the prompt's own terms), "
     "and when it is due: 'field' = the id of one of the TRACKER FIELDS listed when the event is tied to what that field shows (for example a Day or Week counter) with 'value' = the number "
     "where the event begins (the first day of a range); or 'field' = \"turn\" with 'value' = a player-move number only when the prompt gives a number of moves; "
+    "or 'field' = \"clock\" when the event is tied only to a time of day ('at night', 'at 6 pm'), with 'value' = dawn, morning, midday, afternoon, evening or night, or a time as HH:MM; "
     "or 'field' = \"\" when the prompt gives no usable schedule (the player will decide). "
     'Reply with ONLY JSON: {"events": [{"title": "...", "text": "...", "field": "scene.day", "value": 7}]} in story order, at most 40 events; {"events": []} when there are none.')
 

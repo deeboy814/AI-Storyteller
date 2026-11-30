@@ -29,7 +29,7 @@ async function turnAction(act, i) {
     const title = prompt("Name for the new branch:", `${story.title} (branch)`); if (!title) return;
     try {
       const r = await api(`/stories/${story.id}/branch`, { method: "POST", body: { upto: i, title } });
-      story = r.story; localStorage.setItem("story", story.id); renderAll(); $("input").value = r.text; autosize(); $("input").focus();
+      story = r.story; localStorage.setItem("story", story.id); renderAll(); setFrame(r.frame || ""); $("input").value = r.text; autosize(); $("input").focus();
     } catch (e) { alert(e.message); }
     return;
   }
@@ -315,13 +315,13 @@ function showCompare() {
     const spec = (v) => { const [provider, model] = v.split("|"); return { provider, model }; };
     e.target.disabled = true; $("cOut").innerHTML = '<p class="hint">Both models are writing…</p>';
     try {
-      const r = await api(`/stories/${story.id}/compare`, { method: "POST", body: { text, a: spec($("cA").value), b: spec($("cB").value) } });
+      const r = await api(`/stories/${story.id}/compare`, { method: "POST", body: { text, frame, a: spec($("cA").value), b: spec($("cB").value) } });
       const col = (x, k) => `<div class="cmpcol"><b>${esc(x.provider)}: ${esc(x.model)}</b><br><small>${x.error ? "" : `${x.seconds}s · ${(x.usage.output || 0)} tokens out · ${x.cost == null ? "cost unknown" : "≈ $" + x.cost.toFixed(4)}`}</small>
         <div class="cmpbody">${x.error ? `<p class="hint" style="color:var(--danger)">${esc(x.error)}</p>` : md(x.reply)}</div>${x.error ? "" : `<button class="primary" data-use="${k}">Use this reply</button>`}</div>`;
       $("cOut").innerHTML = `<div class="cmpgrid">${col(r.a, "a")}${col(r.b, "b")}</div>`;
       $("cOut").querySelectorAll("[data-use]").forEach((b) => b.onclick = async () => {
         const x = r[b.dataset.use];
-        story = await api(`/stories/${story.id}/compare/apply`, { method: "POST", body: { text, raw: x.raw, provider: x.provider, model: x.model } });
+        story = await api(`/stories/${story.id}/compare/apply`, { method: "POST", body: { text, frame, raw: x.raw, provider: x.provider, model: x.model } });
         $("input").value = ""; closeModal(); renderAll(); refreshArtSuggestions();
       });
     } catch (err) { $("cOut").innerHTML = `<p class="hint" style="color:var(--danger)">${esc(err.message)}</p>`; }
@@ -456,7 +456,7 @@ async function diceForm() {
       const r = await api(`/stories/${story.id}/roll`, { method: "POST", body: { id: $("dStat").value, difficulty: $("dDiff").value, adv: $("dAdv").value } });
       const typed = $("input").value.trim();
       box.classList.add("hidden");
-      send(typed || "I attempt it.", undefined, false, "", false, [], {}, r);
+      send(typed || "I attempt it.", undefined, false, "", false, [], {}, r, typed ? frame : "");
     } catch (e) { alert(e.message); }
   };
 }

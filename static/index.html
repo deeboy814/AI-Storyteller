@@ -71,6 +71,11 @@ window.__bugErr = [];
       <button class="icon" id="btnReplies" title="Suggest three replies based on what just happened">💡</button>
       <button class="icon" id="btnContinue" title="Continue: the narrator carries the story on by itself from the prompt, characters, world lore and the last few turns. Anything you typed is used as a hint.">▶️</button>
       <button class="icon" id="btnIllustrate" title="Illustrate the latest reply">🎨</button>
+      <span class="framesw" id="frameSw" role="group" aria-label="How your typed move is meant">
+        <button type="button" data-frame="do" aria-pressed="false" title="Do: what you type is something your character tries to do. Tap again to switch off.">Do</button>
+        <button type="button" data-frame="say" aria-pressed="false" title="Say: what you type is said out loud by your character. Tap again to switch off.">Say</button>
+        <button type="button" data-frame="story" aria-pressed="false" title="Story: what you type is narration that happens in the story. Tap again to switch off.">Story</button>
+      </span>
       <textarea id="input" rows="1" placeholder="What do you do?"></textarea>
       <button class="primary" id="btnSend">Send</button>
     </div>
@@ -95,12 +100,16 @@ window.__bugErr = [];
 <script src="/static/castlib.js"></script>
 <script src="/static/library.js"></script>
 <script src="/static/home.js"></script>
+<script src="/static/savepoints.js"></script>
 <script src="/static/firstrun.js"></script>
 <script src="/static/storysetup.js"></script>
 <script src="/static/images.js"></script>
 <script src="/static/arthub.js"></script>
 <script src="/static/lightbox.js"></script>
 <script src="/static/picturebin.js"></script>
+<script src="/static/gallery.js"></script>
+<script src="/static/missingchart.js"></script>
+<script src="/static/compare.js"></script>
 <script src="/static/media.js"></script>
 <script src="/static/app.js"></script>
 <script src="/static/leftbar.js"></script>

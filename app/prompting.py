@@ -728,13 +728,36 @@ def build(story: dict, beats_note: str = "", local: bool = False) -> Built:
                 tail = (tail + "\n\n" if tail else "") + note
     start = min(story.get("summary_upto", 0), len(story["turns"]))
     labels = appstatus.rules.expected_labels(story) if drawn else []
-    messages = [{"role": t["role"], "content": BEGIN_NOTE if _is_begin(story, t) else (compact_tags(appstatus.strip(t["text"], labels) if drawn else t["text"]) if t["role"] == "assistant" else t["text"])} for t in story["turns"][start:]]
+    messages = [{"role": t["role"], "content": BEGIN_NOTE if _is_begin(story, t) else (compact_tags(appstatus.strip(t["text"], labels) if drawn else t["text"]) if t["role"] == "assistant" else move_text(t))} for t in story["turns"][start:]]
     opening = opening_for_model(story)
     if opening and start == 0:   # the opening is the story's first message (older, summarized stories no longer need it)
         messages = [{"role": "user", "content": "(The story begins.)"}, {"role": "assistant", "content": opening}] + messages
     # Prompts written for other platforms use {user} for the player's character.
     sub = lambda t: t.replace("{{user}}", name).replace("{user}", name)          # {{user}} is how other apps write it
     return Built(sub(core), sub("\n\n".join(extras)), messages, sub(tail))
+
+
+# ---------------- Do / Say / Story: how a typed move is meant ----------------
+# The player's words are stored as typed, with the choice beside them (turn["frame"]). The label is added only when the move is shown to a model.
+FRAMES = {
+    "do": "[Player's move: an action my character attempts. You decide how it goes.]",
+    "say": "[Player's move: words my character says out loud.]",
+    "say_mixed": "[Player's move: my character speaks. Quoted words are said out loud; anything outside the quotes is what my character does meanwhile.]",
+    "story": "[Player's move: narration I am writing into the story. Treat it as having happened and continue from it without repeating it.]",
+}
+
+
+def move_text(turn: dict) -> str:
+    """A player's move as a model should read it. A move without a Do / Say / Story choice is passed on exactly as typed."""
+    text, frame = turn.get("text", ""), turn.get("frame")
+    if turn.get("role") != "user" or frame not in ("do", "say", "story"):
+        return text
+    if frame == "say":
+        if any(q in text for q in '"\u201c\u201d'):
+            frame = "say_mixed"
+        else:
+            text = f'"{text}"'
+    return f"{FRAMES[frame]}\n{text}"
 
 
 def split_state(full: str) -> tuple[str, dict]:
@@ -988,7 +1011,8 @@ def transcript(turns: list[dict], use_digests: bool | None = None) -> str:
         if t["role"] == "user":
             nxt = turns[i + 1] if i + 1 < len(turns) else None
             short = use and nxt and nxt["role"] == "assistant" and nxt.get("digest")
-            out.append("PLAYER: " + (t["text"][:500] + ("…" if len(t["text"]) > 500 else "") if short else t["text"]))
+            said = move_text(t)
+            out.append("PLAYER: " + (said[:500] + ("…" if len(said) > 500 else "") if short else said))
         elif use and t.get("digest"):
             out.append("NARRATOR (one-line digest of the reply): " + t["digest"])
         else:

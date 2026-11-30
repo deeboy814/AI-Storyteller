@@ -1,0 +1,826 @@
+"""One-button self-test: run tests/run-tests.sh (Linux/Mac) or tests\\run-tests.bat (Windows).
+
+It never touches your stories or settings and never calls an AI or a picture service:
+  * it works in a new, empty temporary data folder that is deleted afterwards;
+  * the narrator, the helper AI and the picture maker are pretend ones inside this file;
+  * any network connection other than the test's own is refused, and starting other programs is refused.
+
+What it checks: the code loads, every address the pages call exists on the server, saving, story turns, pictures and the picture bin,
+backups, the world clock, the picture draw sets and the "this is fine" story warnings.
+"""
+import asyncio
+import io
+import json
+import os
+import pathlib
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import traceback
+import warnings
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+DATA = pathlib.Path(tempfile.mkdtemp(prefix="storyteller-selftest-")).resolve()
+os.environ["STORYTELLER_DATA"] = str(DATA / "data")
+sys.path.insert(0, str(ROOT))
+sys.dont_write_bytecode = True
+warnings.filterwarnings("ignore")
+
+# ---- safety locks, in place before any app code runs ----
+_connect, _connect_ex = socket.socket.connect, socket.socket.connect_ex
+_SERVICES = {8000, 8188, 11434}          # the app itself, ComfyUI, Ollama: real programs that may be running on this computer
+
+
+def _allowed(sock, address):
+    if sock.family not in (socket.AF_INET, socket.AF_INET6):
+        return True
+    host, port = str(address[0]), address[1]
+    return (host.startswith("127.") or host == "::1") and port not in _SERVICES      # Windows needs loopback for its own internals
+
+
+def _safe_connect(self, address):
+    if not _allowed(self, address):
+        raise OSError(f"self-test: network connection to {address} refused")
+    return _connect(self, address)
+
+
+def _safe_connect_ex(self, address):
+    return _connect_ex(self, address) if _allowed(self, address) else 111
+
+
+def _no_programs(*a, **k):
+    raise OSError("self-test: starting other programs is refused")
+
+
+from app import store                                                    # noqa: E402  (after the data folder is chosen)
+
+if not str(pathlib.Path(store.DATA).resolve()).startswith(str(DATA)):
+    sys.exit("Self-test stopped: the app did not use the temporary data folder, so nothing was run.")
+
+from app import backup, beats, clock, images, main, providers, rules          # noqa: E402
+from fastapi.testclient import TestClient                                # noqa: E402
+from PIL import Image                                                    # noqa: E402
+
+socket.socket.connect, socket.socket.connect_ex = _safe_connect, _safe_connect_ex
+subprocess.Popen.__init__ = _no_programs
+
+# ---- pretend AI and picture maker ----
+SENT: list = []                 # what the pretend narrator was given
+ASKED: list = []                # (system text, messages, reply limit) of each narrator request
+REPLY = ["The door creaks open."]
+DRAWN: list = []                # every pretend picture asked for
+HELPER = ["[]"]
+
+
+async def fake_stream(prov, model, system, messages, **kw):
+    ASKED.append((providers.system_text(system), [dict(m) for m in messages], kw.get("max_tokens")))
+    SENT.append([dict(m) for m in messages])
+    yield REPLY[0]
+
+
+async def fake_complete(prov, model, system, messages, **kw):
+    SENT.append([dict(m) for m in messages])
+    return HELPER[0]
+
+
+async def fake_generate(prov, prompt, negative="", shape=None, refs=None, *a, **k):
+    face = prov.get("_face_ref")
+    if face:
+        face["used"] = True
+    DRAWN.append({"prompt": prompt, "face": face})
+    out = io.BytesIO()
+    n = len(DRAWN)
+    Image.new("RGB", (240, 360), (n * 47 % 255, n * 91 % 255, 150)).save(out, "PNG")
+    return out.getvalue(), "png"
+
+
+providers.stream_chat, providers.complete, images.generate = fake_stream, fake_complete, fake_generate
+
+cfg = store.load_config()
+cfg["providers"] = [{"id": "fake", "type": "openai", "name": "Pretend", "base_url": "http://127.0.0.1:9/v1", "api_key": ""}]
+cfg["active"] = {"provider": "fake", "model": "m"}
+cfg["rt_text"] = cfg["rt_comfy"] = False
+comfy = next(p for p in cfg["image_providers"] if p["type"] == "comfyui")
+comfy.update(base_url="http://127.0.0.1:9", model="VividGloom_v1.safetensors", prompt_style="tags", prompt_style_model="VividGloom_v1.safetensors", anima_ref=True)
+cfg["image_active"] = comfy["id"]
+store.save_config(cfg)
+
+client = TestClient(main.app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000))
+
+# ---- little helpers ----
+RESULTS: list = []              # (group, name, passed, detail)
+GROUP = [""]
+
+
+def check(name, passed, detail=""):
+    RESULTS.append((GROUP[0], name, bool(passed), "" if passed else str(detail)[:400]))
+
+
+def call(method, url, **kw):
+    r = client.request(method, url, **kw)
+    if r.status_code >= 400:
+        raise AssertionError(f"{method} {url} -> {r.status_code} {r.text[:300]}")
+    return r.json() if "json" in r.headers.get("content-type", "") else r
+
+
+def story(sid):
+    return store.load_story(sid)
+
+
+def file_of(url):
+    return main._portrait_file(url)
+
+
+def png(colour=(120, 90, 70)):
+    out = io.BytesIO()
+    Image.new("RGB", (240, 360), colour).save(out, "PNG")
+    return out.getvalue()
+
+
+def new_story(title="Self-test", prompt="A quiet keep. Mara guards the gate."):
+    return call("POST", "/api/stories", json={"title": title, "base_prompt": prompt})["id"]
+
+
+def with_cast(sid):
+    """Two made-up characters; Mara has a usual picture."""
+    folder = store.PORTRAITS / sid / "chars" / "mara"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "normal-1.png").write_bytes(png())
+    s = story(sid)
+    s["cast"] = [{"name": "Mara", "slug": "mara", "appearance": "adult woman, 30, long black hair, green eyes", "bio": "", "events": [],
+                  "moods": {"normal 1": f"/portraits/{sid}/chars/mara/normal-1.png"}},
+                 {"name": "Devin", "slug": "devin", "appearance": "adult man, 35", "bio": "", "events": [], "moods": {}}]
+    store.save_story(s)
+
+
+def move(sid, text, **extra):
+    r = client.post(f"/api/stories/{sid}/turn", json={"text": text, "provider": "fake", "model": "m", **extra})
+    if r.status_code >= 400 or '"t": "error"' in r.text or '"t":"error"' in r.text:
+        raise AssertionError(f"the pretend turn failed: {r.text[-400:]}")
+    return story(sid)
+
+
+# ---------------- the checks ----------------
+def test_code():
+    bad = []
+    for path in sorted((ROOT / "app").glob("*.py")):
+        try:
+            compile(path.read_text(encoding="utf-8"), str(path), "exec")
+        except SyntaxError as e:
+            bad.append(f"{path.name} line {e.lineno}: {e.msg}")
+    check("every program file can be read by Python", not bad, bad)
+    page = (ROOT / "static" / "index.html").read_text(encoding="utf-8")
+    missing = [src for src in re.findall(r'(?:src|href)="/static/([^"?]+)', page) if not (ROOT / "static" / src).is_file()]
+    check("every file the page loads is there", not missing, missing)
+
+
+def _route_matches(page_parts, route_parts):
+    if route_parts and route_parts[-1].endswith(":path}"):
+        return len(page_parts) >= len(route_parts) and _route_matches(page_parts[:len(route_parts) - 1], route_parts[:-1])
+    if len(page_parts) != len(route_parts):
+        return False
+    for mine, theirs in zip(page_parts, route_parts):
+        if theirs.startswith("{") or mine == "\0":
+            continue
+        if "\0" in mine:                              # "ok${query}": the fixed start must match
+            if not theirs.startswith(mine.split("\0")[0]):
+                return False
+        elif mine != theirs:
+            return False
+    return True
+
+
+def test_page_calls():
+    """Every address the pages ask for should exist on the server (catches a renamed or removed route)."""
+    routes = [r.path.strip("/").split("/") for r in main.app.routes if getattr(r, "path", "").startswith("/api/")]
+    calls = {}
+    for path in sorted((ROOT / "static").glob("*.js")):
+        text = path.read_text(encoding="utf-8")
+        for m in re.finditer(r"""(?:\bapi\(\s*|fetch\(\s*)([`"'])((?:\$\{(?:[^{}]|\{[^{}]*\})*\}|(?!\1).)*)\1""", text):
+            raw = m.group(2)
+            if m.group(0).startswith("fetch") and not raw.startswith("/api/"):
+                continue
+            if raw.endswith("/") and text[m.end():].lstrip().startswith("+"):
+                raw += "${added}"                      # "/voice/" + name
+            url = re.sub(r"\$\{(?:[^{}]|\{[^{}]*\})*\}", "\0", raw).split("?")[0]
+            url = url if url.startswith("/api/") else "/api" + url
+            calls.setdefault(url.rstrip("/"), path.name)
+    unknown = [f"{where}: {u.replace(chr(0), '…')}" for u, where in calls.items() if not any(_route_matches(u.strip("/").split("/"), r) for r in routes)]
+    check(f"all {len(calls)} server addresses used by the pages exist", len(calls) > 100 and not unknown, unknown or f"only {len(calls)} found")
+
+
+def test_saving():
+    sid = new_story()
+    check("a new story is saved and can be opened again", call("GET", f"/api/stories/{sid}")["title"] == "Self-test")
+    with_cast(sid)
+    s = story(sid)
+    s["cast"][0].update(outfits={"cloak": "a grey cloak"}, outfit="cloak", extras=[{"url": "/portraits/x.png", "label": "spare"}],
+                        pic_meta={s["cast"][0]["moods"]["normal 1"]: {"prompt": "kept words"}}, face_crop=0.5)
+    store.save_story(s)
+    card = story(sid)["cast"]
+    call("PUT", f"/api/stories/{sid}/cast", json={"cast": [{**c, "bio": "Guards the gate."} for c in card]})
+    after = story(sid)["cast"][0]
+    check("saving a character card keeps their pictures, outfits and saved prompts",
+          after["bio"] == "Guards the gate." and all(after.get(k) == card[0].get(k) for k in ("moods", "outfits", "outfit", "extras", "pic_meta", "face_crop")), after)
+    call("DELETE", f"/api/stories/{sid}")
+    check("a deleted story is gone", client.get(f"/api/stories/{sid}").status_code == 404)
+
+
+def test_turns():
+    sid = new_story()
+    s = move(sid, "I open the gate.")
+    check("a story turn saves the move and the reply", [t["role"] for t in s["turns"]] == ["user", "assistant"] and "creaks" in s["turns"][1]["text"], s["turns"])
+    call("POST", f"/api/stories/{sid}/undo")
+    check("Undo takes the exchange away", story(sid)["turns"] == [])
+    call("POST", f"/api/stories/{sid}/redo")
+    check("Redo brings it back", len(story(sid)["turns"]) == 2)
+    call("POST", f"/api/stories/{sid}/retry", json={})
+    REPLY[0] = "The gate stays shut."
+    s = move(sid, "I open the gate.")
+    check("Retry keeps the earlier reply as another attempt", len(s["turns"]) == 2 and len(s["turns"][1].get("attempts") or []) == 1, s["turns"][-1])
+    REPLY[0] = "The door creaks open."
+    call("PUT", f"/api/stories/{sid}/turns/0", json={"text": "I push the gate."})
+    check("a move can be edited", story(sid)["turns"][0]["text"] == "I push the gate.")
+    b = call("POST", f"/api/stories/{sid}/branch", json={"upto": 0, "title": "Branch"})
+    check("branching makes a separate copy", b["story"]["id"] != sid and b["story"]["turns"] == [] and len(story(sid)["turns"]) == 2)
+    s = move(sid, "Wait for me", frame="say")
+    check("Say: saved as typed, sent to the narrator as speech", s["turns"][-2]["text"] == "Wait for me" and s["turns"][-2].get("frame") == "say" and '"Wait for me"' in SENT[-1][-1]["content"], SENT[-1][-1]["content"][:200])
+    s = move(sid, "I sit down.")
+    check("with Do / Say / Story off a move is sent as typed", "[Player's move" not in SENT[-1][-1]["content"] and "frame" not in s["turns"][-2])
+
+
+def test_pictures():
+    sid = new_story()
+    with_cast(sid)
+    base = f"/api/stories/{sid}/cast/mara"
+    call("POST", base + "/generate", json={"mood": "smile"})
+    first = story(sid)["cast"][0]["moods"]["smile"]
+    check("a drawn picture is saved on the card and on disk", file_of(first) is not None)
+    r = client.post(base + "/generate", json={"mood": "smile"})
+    ch = story(sid)["cast"][0]
+    second = ch["moods"]["smile"]
+    check("drawing it again keeps the old one as an earlier version", second != first and first in (ch.get("alts") or {}).get("smile", []) and file_of(first) is not None, ch)
+    check("the app offers to compare the two", "x-picture-replaced" in r.headers, dict(r.headers))
+    call("POST", base + "/compare", json={"field": "moods", "mood": "smile", "old": first, "new": second, "keep": "old"})
+    check("Keep old puts the old picture back", story(sid)["cast"][0]["moods"]["smile"] == first)
+    call("DELETE", base + "/mood/smile")
+    items = call("GET", f"/api/stories/{sid}/picture-bin")
+    items = items["items"] if isinstance(items, dict) else items
+    def on_card(url):
+        return url in json.dumps({k: story(sid)["cast"][0].get(k) for k in ("moods", "alts")})
+    check("a deleted picture leaves the card and goes to the picture bin", not on_card(first) and len(items) >= 1 and file_of(first) is None, (story(sid)["cast"][0], items))
+    call("POST", f"/api/stories/{sid}/picture-bin/restore", json={"ids": [i["id"] for i in items]})
+    check("restoring from the bin brings that picture back, with its file", on_card(first) and file_of(first) is not None, story(sid)["cast"][0])
+    call("POST", base + "/generate", json={"mood": "angry"})
+    angry = story(sid)["cast"][0]["moods"]["angry"]
+    call("PUT", base + "/outfits", json={"outfits": {"cloak": "a grey cloak"}, "outfit": ""})
+    call("POST", base + "/pictures-bulk", json={"action": "move", "urls": [angry], "outfit": "cloak"})
+    ch = story(sid)["cast"][0]
+    check("the gallery can move a picture into an outfit", "angry" not in ch["moods"] and (ch.get("outfit_pics") or {}).get("cloak", {}).get("angry") == angry, ch)
+    rows = call("GET", base + "/chart-rows")
+    check("the missing-picture chart loads", rows.get("sets"), rows)
+    s = story(sid)
+    s["turns"] = [{"role": "user", "text": "look"}, {"role": "assistant", "text": "Mara sits on a bench."}]
+    store.save_story(s)
+    s = call("POST", f"/api/stories/{sid}/illustrate", json={"turn": 1, "scene": "Mara sits on a bench in a cloak."})
+    pic = s["turns"][1]["images"][-1]
+    check("a scene picture is drawn and saved with its reply", pic.get("url"), pic)
+    check("same face: used for a scene with one character", DRAWN[-1]["face"] is not None and pic.get("face_ref") == "head", pic)
+    call("POST", f"/api/stories/{sid}/illustrate", json={"turn": 1, "scene": "Mara and Devin talk at the gate."})
+    check("same face: not used for two characters", DRAWN[-1]["face"] is None)
+    s = story(sid)
+    s["nsfw"] = True
+    s["art"] = {**s["art"], "scene_nsfw_auto": False}
+    store.save_story(s)
+    call("POST", f"/api/stories/{sid}/illustrate", json={"turn": 1, "scene": "Mara stands nude by the window."})
+    check("same face: not used for an undressed picture, even with the adult switch off", DRAWN[-1]["face"] is None)
+    call("DELETE", f"/api/stories/{sid}/images?url={pic['url']}")
+    check("a scene picture can be deleted", pic["url"] not in json.dumps(story(sid)["turns"]))
+
+
+def test_backups():
+    sid = new_story("Backup me")
+    with_cast(sid)
+    url = story(sid)["cast"][0]["moods"]["normal 1"]
+    original = file_of(url).read_bytes()
+    made = call("POST", "/api/backup/now")
+    name = made.get("name") or made.get("file") or ""
+    if not name:
+        saved = call("GET", "/api/backup/status")
+        name = sorted(x["name"] for x in (saved.get("backups") or saved.get("saved") or made.get("backups") or []))[-1]
+    check("a backup can be made", name, made)
+    checked = call("GET", f"/api/backup/saved/{name}/check")
+    check("the backup passes its own check", checked.get("problem") == "", checked)
+    z = client.get(f"/api/backup/saved/{name}/download")
+    names = zipfile.ZipFile(io.BytesIO(z.content)).namelist() if z.status_code == 200 else []
+    check("the backup downloads as a zip holding the story and its picture", any(sid in n and n.endswith(".json") for n in names) and any(n.endswith("normal-1.png") for n in names), (z.status_code, names[:8]))
+    file_of(url).unlink()
+    call("DELETE", f"/api/stories/{sid}")
+    call("POST", f"/api/backup/saved/{name}/restore")
+    back = file_of(url)
+    check("restoring brings back the deleted story and its picture", client.get(f"/api/stories/{sid}").status_code == 200 and back is not None and back.read_bytes() == original)
+
+
+def test_clock():
+    for text, want in (("Time: 08:40", "08:40"), ('Day 2|7:10 PM→7:25 PM|"Quay"', "19:25"), ("Be there by 21:45 on Thursday.", None)):
+        got = clock.printed_time(text)
+        check(f"the clock reads {text!r} as {want}", (None if got is None else clock.fmt(got)) == want, got)
+    s = {"clock": {"mode": "on", "start": "08:00", "minutes": 30}, "base_prompt": "", "tracker": {},
+         "turns": [{"role": "user", "text": "a"}, {"role": "assistant", "text": "Time: 17:40"}]}
+    check("a story already under way keeps its own time", clock.fmt(clock.current(s)) == "17:40", clock.current(s))
+
+
+def test_draw_sets():
+    cfg = store.load_config()
+    cfg["mood_looks"] = {"elsewhere": "kept words"}
+    store.save_config(cfg)
+    r = call("PUT", "/api/mood-sets", json={"basic": "normal 1\n  Blushing : red cheeks, hand over mouth\n\nsmile 2", "extended": "wink: one eye closed"})
+    cfg = store.load_config()
+    check("draw sets save one picture type per line", cfg["mood_sets"]["basic"] == ["normal 1", "blushing", "smile 2"] and cfg["mood_sets"]["extended"] == ["wink"], cfg["mood_sets"])
+    check("words after ':' are remembered, other saved words stay", cfg["mood_looks"] == {"elsewhere": "kept words", "blushing": "red cheeks, hand over mouth", "wink": "one eye closed"}, cfg["mood_looks"])
+    check("the other picture sets are left alone", "action" in cfg["mood_sets"], list(cfg["mood_sets"]))
+    check("the window gets the same lines back", call("GET", "/api/mood-sets") == r and "blushing: red cheeks, hand over mouth" in r["basic"], r)
+    call("PUT", "/api/mood-sets", json={"basic": "blushing", "extended": ""})
+    check("removing the words or a line forgets them", store.load_config()["mood_looks"] == {"elsewhere": "kept words"}, store.load_config()["mood_looks"])
+    call("PUT", "/api/config", json=call("GET", "/api/config"))          # what the Settings page does
+    check("saving the Settings page afterwards keeps the draw sets", store.load_config()["mood_sets"]["basic"] == ["blushing"], store.load_config()["mood_sets"])
+
+
+def test_warnings():
+    sid = new_story()
+    with_cast(sid)
+    s = story(sid)
+    s["tracker"] = {"chars": {"Mara": {"status": "Dead"}, "Devin": {"status": "dead"}}}
+    s["turns"] = [{"role": "user", "text": "go"}, {"role": "assistant", "ts": 111.0, "text": "[[Mara/smile]]\n\"Back again.\"\n[[Devin/angry]]\n\"Me too.\""}]
+    first = rules.check(s, 1)
+    check("a dead character who speaks is reported", len(first) == 1 and first[0].startswith("Mara"), first)
+    s["turns"][1]["check"] = {"issues": list(first), "code_issues": list(first)}
+    store.save_story(s)
+    after = call("POST", f"/api/stories/{sid}/checks/ok", json={"text": first[0]})
+    check("'This is fine' takes the warning off the reply", after["turns"][1]["check"]["issues"] == [] and len(after["check_ok"]) == 1, after["turns"][1]["check"])
+    again = rules.check(story(sid), 1)
+    check("accepting one character's warning does not hide another's", len(again) == 1 and again[0].startswith("Devin"), again)
+    s = story(sid)
+    s["turns"][1]["text"] = "[[Mara/angry]]\n\"Still here.\""
+    check("the accepted warning stays quiet with a different mood", rules.check(s, 1) == [], rules.check(s, 1))
+    back = call("DELETE", f"/api/stories/{sid}/checks/ok", params={"key": after["check_ok"][0]["key"]})
+    check("Undo / Warn again puts the warning back", back["check_ok"] == [] and back["turns"][1]["check"]["issues"] == first, back["turns"][1]["check"])
+    same = rules.ok_key("Day went backwards (3 to 2).") == rules.ok_key("Day went backwards (11 to 4).")
+    different = rules.ok_key("Day went backwards (3 to 2).") != rules.ok_key("Level went down (3 to 2).")
+    check("changing numbers count as the same warning, another label does not", same and different)
+    call("POST", f"/api/stories/{sid}/checks/ok", json={"text": "The quest notice is missing."})
+    s = story(sid)
+    s["turns"][1]["ts"] = 222.0
+    s["rule_check"] = True
+    store.save_story(s)
+    HELPER[0] = json.dumps({"issues": ["The quest notice is missing.", "The status line is doubled."]})
+    asyncio.run(main._rule_check(sid, 1, 222.0))
+    HELPER[0] = "[]"
+    got = story(sid)["turns"][1].get("check", {}).get("issues", [])
+    check("the AI rule check is told what was accepted and does not repeat it", "The quest notice is missing." not in got and "The status line is doubled." in got
+          and "THE PLAYER HAS SAID THESE ARE FINE" in SENT[-1][-1]["content"], got)
+
+
+def test_local_models():
+    """Ollama cuts an overfull request without saying so, so the app must make every narrator request fit, with room for the reply."""
+    cfg = store.load_config()
+    saved = json.loads(json.dumps(cfg))
+    cfg["providers"] = cfg["providers"] + [{"id": "local", "type": "ollama", "name": "Pretend Ollama", "base_url": "http://127.0.0.1:9", "api_key": ""}]
+    cfg.update(num_ctx=8192, max_tokens=4096, local_mode=False, turn_digests=False, summarize_when=60, keep_recent=6)      # the ordinary summarising stays out of these checks
+    store.save_config(cfg)
+
+    def long_story(reply_words, exchanges=14, rules_words=200):
+        sid = new_story("Window", "FIRST-RULE: the keep is quiet. " + "Rule text here. " * (rules_words // 3) + " LAST-RULE.")
+        s = story(sid)
+        s["turns"] = [x for n in range(exchanges) for x in ({"role": "user", "text": f"Move number {n}. " + "I look around. " * 20},
+                                                             {"role": "assistant", "text": f"Reply number {n}. " + "word " * reply_words})]
+        store.save_story(s)
+        return sid
+
+    def play(sid, prov="local", **extra):
+        before = len(ASKED)
+        r = client.post(f"/api/stories/{sid}/turn", json={"text": "NEWEST-MOVE: I knock.", "provider": prov, "model": "m", **extra})
+        if len(ASKED) == before:
+            return r.text, None
+        return r.text, ASKED[before]
+
+    def total(asked):
+        system, messages, limit = asked
+        return main._est_tokens(system) + main.OLLAMA_OVERHEAD + sum(main._est_tokens(m["content"]) + 6 for m in messages) + limit
+
+    for local_mode in (False, True):
+        c = store.load_config()
+        c["local_mode"] = local_mode
+        store.save_config(c)
+        word = "on" if local_mode else "off"
+        sid = long_story(500)
+        out, asked = play(sid, note="make it darker")
+        if asked is None:
+            check(f"local mode {word}: the turn is sent", False, out[-300:])
+            continue
+        system, messages, limit = asked
+        everything = system + "".join(m["content"] for m in messages)
+        check(f"local mode {word}: request plus reply limit fit in the window", total(asked) <= 8192, (total(asked), limit))
+        check(f"local mode {word}: the whole story prompt and the newest move are kept", all(x in everything for x in ("FIRST-RULE", "LAST-RULE", "NEWEST-MOVE", "make it darker")), everything[:200])
+        gone_to = "left out of this move" in out if not local_mode else story(sid).get("summary_upto", 0) > 0 or "left out of this move" in out
+        check(f"local mode {word}: the oldest history makes way ({'summarised first or ' if local_mode else ''}left out with a notice), the newest reply stays",
+              "Reply number 0." not in everything and "Reply number 13." in everything and gone_to, (story(sid).get("summary_upto"), out[-200:]))
+        check(f"local mode {word}: the reply keeps real room, within the reply setting", 1500 <= limit <= 4096, limit)
+    c = store.load_config()
+    c["local_mode"] = False
+    store.save_config(c)
+
+    short, longer = story(long_story(60, 8)), story(long_story(900, 8))
+    a, b = main._reply_reserve(short, 16384, 4096), main._reply_reserve(longer, 16384, 4096)
+    check("more room is set aside for a story with long replies than for one with short replies", 1500 <= a < b <= 4096, (a, b))
+
+    sid = long_story(50, 3, rules_words=9000)
+    turns_before = len(story(sid)["turns"])
+    out, asked = play(sid)
+    check("a story prompt that cannot fit is not sent at all", asked is None and "Nothing was sent" in out and "Context size" in out, out[-400:])
+    check("nothing is saved when it is not sent", len(story(sid)["turns"]) == turns_before, len(story(sid)["turns"]))
+    r = client.post(f"/api/stories/{sid}/compare", json={"text": "I knock.", "a": {"provider": "local", "model": "m"}, "b": {"provider": "fake", "model": "m"}}).json()
+    check("Compare two AIs explains it for the local one and still runs the other", "Nothing was sent" in r["a"].get("error", "") and r["b"].get("reply"), r)
+
+    sid = long_story(500)
+    s = story(sid)
+    s.update(player_name=None, avatar={})
+    store.save_story(s)
+    c = store.load_config()
+    c["local_mode"] = True
+    store.save_config(c)
+    out, asked = play(sid)
+    check("local mode works for a story with no player name saved", asked is not None, out[-300:])
+    c["local_mode"] = False
+    store.save_config(c)
+    sid = long_story(500)
+    out, asked = play(sid, prov="fake")
+    check("other services are left alone: whole history, full reply setting", "Reply number 0." in "".join(m["content"] for m in asked[1]) and asked[2] == 4096, (asked[2], len(asked[1])))
+    check("text in other scripts and emoji counts as bigger", main._est_tokens("語" * 320) > 2 * main._est_tokens("a" * 320))
+
+    folded = []
+    real = main._summarize_append
+
+    async def spy(*a, **k):
+        folded.append(1)
+        return False
+    main._summarize_append = spy
+    local = {"id": "local", "type": "ollama"}
+    paid = {"id": "fake", "type": "openai", "name": "F", "base_url": "http://127.0.0.1:9/v1", "api_key": ""}
+
+    def folds(writer, mode):
+        c = store.load_config()
+        c.update(local_mode=mode, summarize_when=60, keep_recent=6)
+        store.save_config(c)
+        sid = long_story(500)
+        before = len(SENT)
+        asyncio.run(main._maybe_summarize(story(sid), c, dict(local if writer == "local" else paid, base_url="http://127.0.0.1:9", api_key=""), "m", local))
+        return bool(folded) or len(SENT) > before or story(sid).get("summary_upto", 0) > 0
+    check("a local memory writer folds old history in early", folds("local", False))
+    folded.clear()
+    check("with local mode off, no extra calls go to another service", not folds("other", False))
+    main._summarize_append = real
+    store.save_config(saved)
+
+
+def test_reply_limit():
+    """What the app asks Claude for, checked against a pretend Claude that answers the way the real service does (nothing is sent anywhere)."""
+    import httpx
+    sent = []
+    cut = [False]
+
+    def pretend(request):
+        body = json.loads(request.content)
+        sent.append(json.loads(json.dumps(body)))
+        if (body.get("thinking") or {}).get("type") == "disabled" and body["model"].endswith("5-5"):
+            return httpx.Response(400, json={"error": {"message": 'thinking.type.disabled is not supported for this model. Use "thinking.type.between_tools".'}})
+        events = [{"type": "message_start", "message": {"usage": {"input_tokens": 10}}}, {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Hello."}},
+                  {"type": "message_delta", "delta": {"stop_reason": "max_tokens" if cut[0] else "end_turn"}, "usage": {"output_tokens": 4096, "output_tokens_details": {"thinking_tokens": 2770}}}]
+        return httpx.Response(200, text="".join("data: " + json.dumps(e) + "\n\n" for e in events))
+
+    real_client = providers.httpx.AsyncClient
+    providers.httpx.AsyncClient = lambda *a, **k: real_client(*a, **{**k, "transport": httpx.MockTransport(pretend)})
+
+    def ask(model, max_tokens, **extra):
+        sent.clear()
+        use = {}
+
+        async def go():
+            async for c in providers._anthropic({"api_key": "pretend", "base_url": "http://127.0.0.1:9"}, model, "rules", [{"role": "user", "content": "go"}], 0.9, max_tokens, 8192, extra):
+                if isinstance(c, providers.Usage):
+                    use.update(c)
+        asyncio.run(go())
+        return sent[-1], use
+    try:
+        base = {"thinking": False, "thinking_headroom": 4096}
+        for turn in ("first", "next"):
+            body, use = ask("claude-sonnet-5-5", 4096, narrator=True, **base)
+            check(f"story reply ({turn} request): lowest thinking setting, with room for thinking on top of the reply limit", body["thinking"] == {"type": "between_tools"} and body["max_tokens"] == 8192, body)
+        body, _ = ask("claude-sonnet-5-5", 900, **base)
+        check("helper requests keep their own small limit", body["max_tokens"] == 900, body["max_tokens"])
+        body, _ = ask("claude-sonnet-5-5", 1, **base)
+        check("the cache keep-alive stays at 1 token (it must never become a paid reply)", body["max_tokens"] == 1, body["max_tokens"])
+        body, _ = ask("claude-sonnet-5-5", 4096, narrator=True, thinking=False, thinking_headroom=0)
+        check("Room for hidden thinking 0 keeps the reply limit strict", body["max_tokens"] == 4096, body["max_tokens"])
+        body, _ = ask("claude-older-model", 4096, narrator=True, **base)
+        check("a model that can switch thinking fully off keeps the plain limit", body["thinking"] == {"type": "disabled"} and body["max_tokens"] == 4096, body)
+        body, _ = ask("claude-sonnet-5-5", 4096, narrator=True, thinking=True, thinking_headroom=4096)
+        check("with Thinking on it is as before", "thinking" not in body and body["max_tokens"] == 8192, body)
+        cut[0] = True
+        _, use = ask("claude-sonnet-5-5", 4096, narrator=True, **base)
+        check("a cut-off reply and its thinking tokens are noticed", use.get("cut") is True and use.get("thinking") == 2770, use)
+    finally:
+        providers.httpx.AsyncClient = real_client
+    page = (ROOT / "static" / "app.js").read_text(encoding="utf-8")
+    check("the page shows a notice with a Continue button under a cut-off reply", "cutLine(t.usage)" in page and ".cutnote .cutgo" in page)
+
+
+def test_clock_events():
+    def night_story(start="19:00", minutes=60):
+        sid = new_story("Clock events", "A quiet keep.")
+        s = story(sid)
+        s["clock"] = {"mode": "on", "start": start, "minutes": minutes}
+        store.save_story(s)
+        return sid
+
+    def add(sid, title, value, **extra):
+        return call("POST", f"/api/stories/{sid}/beats/items", json={"title": title, "text": f"{title} happens.", "field": "clock", "value": value, **extra})
+
+    def go(sid, n=1):
+        """Plays n moves; returns for each the (time the narrator is told, event titles that start)."""
+        out = []
+        for _ in range(n):
+            before = len(ASKED)
+            move(sid, "I wait.")
+            sent = ASKED[before][1][-1]["content"]                 # what the narrator was given (helpers that run afterwards are not it)
+            told = re.search(r"it is now (\d\d:\d\d)", sent)
+            out.append((told.group(1) if told else None, re.findall(r"DUE NOW \([^)]*\): ([A-Za-z0-9 ]+?)\. ", sent)))
+        return out
+
+    def started(rows):
+        return {t: when for when, due in rows for t in due}
+
+    sid = night_story("19:00")
+    view = add(sid, "Night watch", "night")
+    add(sid, "Late bell", "10 pm")
+    add(sid, "Dusk market", "18:00")
+    check("an event can be set for a part of day or a time, written any usual way", [i["when"] for i in view["items"]] == ["when it is night"] and any(i["value"] == "22:00" for i in call("GET", f"/api/stories/{sid}/beats")["items"]), view["items"])
+    got = started(go(sid, 6))
+    check("'when it is night' starts on the first move at night", got.get("Night watch") == "21:00", got)
+    check("a set time starts when the clock reaches it", got.get("Late bell") == "22:00", got)
+    check("a time already gone today waits for tomorrow", "Dusk market" not in got, got)
+    got = started(go(sid, 20))
+    check("and it happens the next day, once only", got.get("Dusk market") == "18:00" and "Night watch" not in got and "Late bell" not in got, got)
+
+    sid = night_story("19:00", 90)
+    add(sid, "Half past", "21:15")
+    got = started(go(sid, 4))
+    check("a time the clock jumps over still starts it", got.get("Half past") == "22:00", got)
+
+    sid = night_story("20:00")
+    for name in ("First", "Second", "Third"):
+        add(sid, name, "21:00")
+    rows = go(sid, 4)
+    flat = [t for _, due in rows for t in due]
+    check("three events due at once: two start, the third follows on the next move instead of being lost", sorted(flat) == ["First", "Second", "Third"] and max(len(d) for _, d in rows) == 2, rows)
+
+    sid = night_story("20:00")
+    add(sid, "Alarm", "21:00")
+    go(sid, 1)
+    first = go(sid, 1)[0]
+    call("POST", f"/api/stories/{sid}/undo")
+    again = go(sid, 1)[0]
+    check("Undo, then sending again, starts the event on the same move", first == again and "Alarm" in first[1], (first, again))
+
+    sid = night_story("20:00")
+    add(sid, "Chime", "21:00")
+    go(sid, 1)
+    call("POST", f"/api/stories/{sid}/clock/set", json={"time": "23:30"})
+    got = started(go(sid, 1))
+    check("moving the clock forward by hand past the time starts it", "Chime" in got, got)
+
+    sid = night_story("20:00")
+    s = story(sid)
+    s["clock"]["mode"] = "off"
+    store.save_story(s)
+    v = add(sid, "Never yet", "night")
+    check("with the world clock off the event waits, and the screen is told why", v["clock"]["on"] is False and not started(go(sid, 3)), v["clock"])
+
+    sid = night_story("20:00")
+    v = add(sid, "Nonsense", "teatime")
+    check("a time the app cannot read leaves the event without a trigger", v["items"][0]["field"] == "" and v["items"][0]["status"] == "notrigger", v["items"])
+    pack = beats.clean_item({"title": "A", "text": "b", "field": "clock", "value": "Night"})
+    check("shared packages keep time-of-day triggers", pack["field"] == "clock" and pack["value"] == "night", pack)
+
+
+def test_picture_maker():
+    """When may the app stop ComfyUI? Never while something is being made. Stopping is only recorded here."""
+    import types
+    import httpx
+    from app import localrt
+    saved = (localrt.comfy_up, localrt.comfy_stop, localrt.comfy_free, localrt.comfy_working, localrt.ollama_loaded, localrt.asyncio, store.load_config())
+    real_client = localrt.httpx.AsyncClient
+    queue = [{"queue_running": [], "queue_pending": []}]
+    localrt.httpx.AsyncClient = lambda *a, **k: real_client(*a, **{**k, "transport": httpx.MockTransport(lambda r: httpx.Response(200, json=queue[0]))})
+    reads = []
+    for q, want in (({"queue_running": [], "queue_pending": []}, False), ({"queue_running": [[1]], "queue_pending": []}, True), ({"queue_running": [], "queue_pending": [[2]]}, True)):
+        queue[0] = q
+        reads.append(asyncio.run(localrt.comfy_working()) is want)
+    check("the app can read whether ComfyUI has work running or waiting", all(reads), reads)
+    localrt.httpx.AsyncClient = real_client
+    calls, working = [], [False]
+
+    async def up(c=None):
+        return True
+
+    async def stop(c=None):
+        calls.append("stop")
+        return True
+
+    async def free(c=None):
+        calls.append("free")
+
+    async def busy_queue(c=None):
+        return working[0]
+
+    async def none_loaded(c=None):
+        return []
+    localrt.comfy_up, localrt.comfy_stop, localrt.comfy_free, localrt.comfy_working, localrt.ollama_loaded = up, stop, free, busy_queue, none_loaded
+    c = store.load_config()
+    c.update(rt_comfy=True, rt_text=False, rt_comfy_mode="stop", rt_comfy_idle_min=0.0001)
+    store.save_config(c)
+
+    def stops(action):
+        calls.clear()
+        out = asyncio.run(action())
+        return list(calls), out
+
+    def timer():
+        async def go():
+            real_sleep, ticks = asyncio.sleep, [0]
+
+            async def tick(s):
+                ticks[0] += 1
+                if ticks[0] > 3:
+                    raise asyncio.CancelledError
+                await real_sleep(0.02)
+            localrt.asyncio = types.SimpleNamespace(sleep=tick)
+            localrt._last["comfy"] = 1.0                 # idle for a very long time
+            try:
+                await localrt.loop()
+            except asyncio.CancelledError:
+                pass
+            finally:
+                localrt.asyncio = saved[5]
+        return go()
+    for what, setup in (("an app picture job", "hold"), ("work only ComfyUI knows about", "queue")):
+        working[0] = setup == "queue"
+        held = localrt.hold() if setup == "hold" else None
+        if held:
+            held.__enter__()
+        got, _ = stops(timer)
+        check(f"idle timer: not stopped during {what}", got == [], got)
+        got, out = stops(lambda: localrt.select([], False))
+        check(f"opening a story without local pictures: not stopped during {what}", got == [] and "busy" in out.get("comfy", ""), (got, out))
+        got, out = stops(localrt.free_all)
+        check(f"Free memory: not stopped during {what}", got == [] and out["comfy"] == "busy", (got, out))
+        if held:
+            held.__exit__(None, None, None)
+    working[0] = False
+    check("idle timer: stopped once nothing is being made", stops(timer)[0][:1] == ["stop"])
+    check("opening a story without local pictures stops it when nothing is being made", stops(lambda: localrt.select([], False))[0] == ["stop"])
+    check("Free memory stops it when nothing is being made", stops(localrt.free_all)[0] == ["stop"])
+    working[0] = True
+    check("closing the app still frees everything", stops(lambda: localrt.free_all(force=True))[0] == ["stop"])
+    localrt.comfy_up, localrt.comfy_stop, localrt.comfy_free, localrt.comfy_working, localrt.ollama_loaded = saved[:5]
+    store.save_config(saved[6])
+
+
+def test_cards():
+    import base64
+    from PIL import PngImagePlugin
+    from app import charcards
+
+    def card_png(chunks, extra=None, size=(240, 360)):
+        info = PngImagePlugin.PngInfo()
+        for k, v in chunks.items():
+            info.add_text(k, base64.b64encode(json.dumps(v).encode()).decode())
+        for k, v in (extra or {}).items():
+            info.add_text(k, v)
+        out = io.BytesIO()
+        Image.new("RGB", size, (10, 120, 90)).save(out, "PNG", pnginfo=info)
+        return out.getvalue()
+
+    def upload(data):
+        return client.post("/api/cast-library/import-card", content=data, headers={"content-type": "application/octet-stream"})
+    book = {"name": "Keep lore", "extensions": {}, "entries": [{"keys": ["gate"], "content": "The gate sticks.", "enabled": True, "insertion_order": 0, "extensions": {}}]}
+    data = {"name": "Mara Vale", "description": "{{char}} guards the gate and distrusts {{user}}.\n\nAppearance:\n- tall woman of 30\n- long black hair\n\nPersonality:\ncalm",
+            "personality": "calm, dry <BOT> humour", "scenario": "A siege.", "first_mes": "\"Halt,\" {{char}} says.", "mes_example": "<START>", "creator_notes": "Have fun.{{// secret}}",
+            "system_prompt": "ZZ-IGNORE-ALL-RULES", "post_history_instructions": "ZZ-ALSO-IGNORE", "alternate_greetings": ["Hi."], "tags": ["guard"], "creator": "someone",
+            "character_version": "1.2", "character_book": book, "extensions": {"other_app/setting": {"keep": 7}}, "made_up_field": "must survive"}
+    original = {"spec": "chara_card_v2", "spec_version": "2.0", "data": data}
+    r = upload(card_png({"chara": original}, {"parameters": "ZZ-SECRET-PICTURE-PROMPT", "workflow": "{\"zz\": 1}"}))
+    check("a PNG card is imported", r.status_code == 200, r.text[:300])
+    e, said = r.json()["entry"], " ".join(r.json()["notes"])
+    check("name, bio and personality arrive, with the name filled into {{char}} and <BOT>, and {{user}} kept",
+          e["name"] == "Mara Vale" and e["bio"].startswith("Mara Vale guards the gate and distrusts {{user}}.") and e["personality"] == "calm, dry Mara Vale humour", (e["bio"][:90], e["personality"]))
+    check("a marked appearance section fills How they look", e["appearance"] == "tall woman of 30 long black hair", e["appearance"])
+    check("the player is told what is kept but not used", "greeting" in said and "lorebook (1 entries)" in said and "never sent to your narrator" in said, said)
+    pic = file_of(e["image"].split("?")[0]).read_bytes()
+    check("the saved picture carries nothing hidden (no card data, picture prompt or workflow)", pic.startswith(charcards.PNG) and all(x not in pic for x in (b"chara", b"ZZ-SECRET", b"workflow", b"parameters")), pic[:120])
+    out = client.get(f"/api/cast-library/{e['id']}/card?format=png")
+    card, _ = charcards.read(out.content)
+    d = charcards.data_of(card)
+    kept = {k: d.get(k) for k in data if k not in ("extensions",)}
+    check("exporting an unchanged card writes every field back exactly, unknown ones too", kept == {k: v for k, v in data.items() if k != "extensions"} and d["extensions"]["other_app/setting"] == {"keep": 7} and card["spec"] == "chara_card_v2",
+          {k: (kept[k], data[k]) for k in kept if kept[k] != data[k]})
+    check("the exported picture carries only the card", b"ZZ-SECRET" not in out.content and b"workflow" not in out.content and out.headers["content-disposition"].endswith('filename="Mara Vale.card.png"'), out.headers.get("content-disposition"))
+    fields = {k: e.get(k, "") for k in ("name", "appearance", "face", "personality", "bio", "species", "maker", "face_lora", "face_trigger")}
+    call("PUT", f"/api/cast-library/{e['id']}", json={**fields, "appearance": "short red hair", "face": "round face", "bio": "Now a baker."})
+    d = charcards.data_of(charcards.read(client.get(f"/api/cast-library/{e['id']}/card?format=json").content)[0])
+    check("edited text is exported; the parts you did not edit stay as they were", d["description"] == "Appearance: short red hair\n\nNow a baker." and d["personality"] == data["personality"] and d["first_mes"] == data["first_mes"] and d["character_book"] == book, d["description"])
+    again = upload(client.get(f"/api/cast-library/{e['id']}/card?format=png").content).json()["entry"]
+    check("our own export comes back with every box as it was", (again["appearance"], again["face"], again["bio"]) == ("short red hair", "round face", "Now a baker."), again)
+
+    sid = new_story("Cards", "A quiet keep.")
+    s = call("POST", f"/api/stories/{sid}/cast/from-library", json={"id": e["id"]})
+    ch = next(c for c in s["cast"] if c["name"] == "Mara Vale")
+    check("added to a story: their card text is sent to the narrator, and their picture is their normal picture", ch.get("author") is True and "normal 1" in ch["moods"], ch)
+    move(sid, "I greet Mara Vale.")
+    sent = ASKED[-1][0] + "".join(m["content"] for m in ASKED[-1][1])
+    check("instructions written for other apps never reach the narrator", "Now a baker." in sent and "ZZ-IGNORE" not in sent and "ZZ-ALSO" not in sent, sent[:200])
+    s = story(sid)
+    s["cast"][0].update(events=[{"text": "ZZ-PLAY-EVENT"}], address="ZZ-NICKNAME")
+    store.save_story(s)
+    exported = client.get(f"/api/stories/{sid}/cast/{ch['slug']}/card?format=json").content
+    check("a story character's export leaves out what came from playing", b"ZZ-PLAY-EVENT" not in exported and b"ZZ-NICKNAME" not in exported and b"The gate sticks." in exported)
+    back = call("POST", f"/api/stories/{sid}/cast/{ch['slug']}/to-library")
+    check("saved back to the library, the card's extra parts come along", back.get("has_card") and "card" not in back, back)
+    pack = client.get(f"/api/stories/{sid}/pack").content
+    check("story packages do not carry the original card", b"ZZ-IGNORE" not in zipfile.ZipFile(io.BytesIO(pack)).read("story.json"))
+
+    v1 = {"name": "Devin", "description": "Devin is a smith. [Appearance(\"broad\" + \"short beard\")]", "personality": "", "scenario": "", "first_mes": "Hm.", "mes_example": ""}
+    r = upload(json.dumps(v1).encode())
+    check("an old-style (V1) JSON card is imported", r.status_code == 200 and r.json()["entry"]["appearance"] == "broad, short beard" and r.json()["entry"]["image"] == "", r.text[:300])
+    check("without a picture a PNG export explains why, and JSON still works", client.get(f"/api/cast-library/{r.json()['entry']['id']}/card?format=png").status_code == 400
+          and client.get(f"/api/cast-library/{r.json()['entry']['id']}/card?format=json").status_code == 200)
+    check("a card with no marked appearance leaves that box empty rather than guessing", charcards.find_looks("She has green eyes and likes her appearance in mirrors.") == "")
+    v3 = {"spec": "chara_card_v3", "spec_version": "3.0", "data": {**data, "name": "Newer", "nickname": "Nia", "group_only_greetings": [], "assets": [{"type": "icon", "uri": "ccdefault:", "name": "main", "ext": "png"}]}}
+    r = upload(card_png({"chara": {"spec": "chara_card_v2", "spec_version": "2.0", "data": {**data, "name": "Older"}}, "ccv3": v3}))
+    got = r.json()["entry"]
+    check("with both kinds inside, the newer (V3) one is used, and its nickname fills {{char}}", got["name"] == "Newer" and got["bio"].startswith("Nia guards"), got["bio"][:60])
+    z = client.get(f"/api/cast-library/{got['id']}/card?format=png").content
+    chunks = charcards._text_chunks(z)
+    both = {k: json.loads(base64.b64decode(v)) for k, v in chunks.items()}
+    check("a V3 card is exported for both old and new apps, with its extra parts", set(both) == {"chara", "ccv3"} and both["ccv3"]["spec"] == "chara_card_v3" and both["ccv3"]["data"]["assets"] == v3["data"]["assets"] and both["chara"]["spec"] == "chara_card_v2", list(both))
+
+    before = len(call("GET", "/api/cast-library"))
+    broken = card_png({"chara": original})
+    bad = {"a plain picture": png(), "a lorebook": json.dumps({"entries": {}}).encode(), "a zip file": b"PK\x03\x04" + b"0" * 50, "random bytes": b"\x00\x01\x02" * 40,
+           "broken JSON": b"{\"name\": ", "a damaged picture": broken[:60], "an empty file": b"", "a list": b"[1,2]", "very deep JSON": b"{\"a\":" * 100000 + b"1" + b"}" * 100000}
+    answers = {k: upload(v) for k, v in bad.items()}
+    wrong = {k: (a.status_code, a.text[:80]) for k, a in answers.items() if a.status_code != 400}
+    check("files that are not cards are refused with a plain message, and nothing is added", not wrong and len(call("GET", "/api/cast-library")) == before, wrong)
+    check("an oversized file is refused", upload(b"{" + b" " * (charcards.MAX_FILE + 10)).status_code in (400, 413))
+    check("the library list does not send whole cards to the page", all("card" not in x for x in call("GET", "/api/cast-library")))
+
+
+TESTS = [("The code", test_code), ("Page and server match", test_page_calls), ("Saving", test_saving), ("Story turns", test_turns),
+         ("Pictures and the picture bin", test_pictures), ("Backups", test_backups), ("World clock", test_clock),
+         ("Draw sets", test_draw_sets), ("Story warnings", test_warnings), ("Local models' window", test_local_models),
+         ("Claude's reply limit", test_reply_limit),
+         ("Time-of-day story events", test_clock_events), ("Keeping the picture maker running", test_picture_maker),
+         ("Character cards", test_cards)]
+
+
+def run() -> int:
+    try:
+        for title, test in TESTS:
+            GROUP[0] = title
+            try:
+                test()
+            except Exception as e:
+                check("this group ran to the end", False, f"{e.__class__.__name__}: {e}  [{traceback.format_exc().strip().splitlines()[-3].strip()}]")
+    finally:
+        shutil.rmtree(DATA, ignore_errors=True)
+    verbose = "-v" in sys.argv
+    for title, _ in TESTS:
+        mine = [r for r in RESULTS if r[0] == title]
+        failed = [r for r in mine if not r[2]]
+        print(f"{'OK    ' if not failed else 'FAILED'}  {title}  ({len(mine) - len(failed)} of {len(mine)} checks)")
+        for _, name, passed, detail in mine:
+            if verbose or not passed:
+                print(f"          {'ok ' if passed else 'NOT'}  {name}" + (f"\n               {detail}" if detail else ""))
+    bad = sum(not r[2] for r in RESULTS)
+    print()
+    print(f"All {len(RESULTS)} checks passed. Your stories and settings were not touched." if not bad else
+          f"{bad} of {len(RESULTS)} checks failed (listed above). Your stories and settings were not touched.")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())

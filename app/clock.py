@@ -64,6 +64,59 @@ def fmt(minutes: int) -> str:
     return f"{minutes // 60:02d}:{minutes % 60:02d}"
 
 
+_ANY_TIME = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?![\d:])(?:\s*[ap]\.?m\b\.?)?", re.IGNORECASE)
+_RANGE = ("→", "->", "–", "—", "-", "~", "to")
+_HEADER = re.compile(r"^(?:day\s*\d+|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", re.IGNORECASE)
+_TIME_LABEL = re.compile(r"(?:^|\s{2,}|\|)\s*time(?: of day)?\s*:\s*(?=\d)", re.IGNORECASE)
+
+
+def latest_in(text) -> int | None:
+    """The time in a short piece of text; for a range ("7:10 PM→7:25 PM") the end of it, which is where the story is now."""
+    text = str(text or "")
+    found = list(_ANY_TIME.finditer(text))
+    if not found:
+        return None
+    i = 0
+    while i + 1 < len(found) and text[found[i].end():found[i + 1].start()].strip().lower() in _RANGE:
+        i += 1
+    return parse_time(found[i].group(0))
+
+
+def printed_time(reply: str) -> int | None:
+    """The time a reply shows in a status line or scene header ("Time: 08:40", "Day 2 | 4:15 PM | the quay", "Friday, September 4 · 6:00 AM · the boathouse").
+    A time mentioned in the story's sentences (a deadline, an appointment) does not count. The last such line wins."""
+    for line in reversed(str(reply or "").split("\n")):
+        bare = re.sub(r"^[\W_]+", "", line.replace("*", "").strip())
+        if not bare or len(bare) > 200:
+            continue
+        label = _TIME_LABEL.search(bare)
+        if label:
+            m = latest_in(bare[label.end():][:40])
+        else:
+            m = latest_in(bare) if _HEADER.match(bare) and re.search(r"[|·•]| - ", bare) else None
+        if m is not None:
+            return m
+    return None
+
+
+def story_time(story: dict, turns: list | None = None) -> int | None:
+    """Where a story that is already under way says it is: its newest reply's time line, else the side panel's Time, else a time line a little further back.
+    None for a story with no replies yet, or one that never shows the time."""
+    replies = [x.get("text", "") for x in ((story.get("turns") or []) if turns is None else turns) if x.get("role") == "assistant"]
+    if not replies:
+        return None
+    newest = printed_time(replies[-1])
+    if newest is not None:
+        return newest
+    f = _field(story, ("time", "clock", "time of day"))
+    if f:
+        sec, k = f["id"].split(".", 1)
+        panel = latest_in((story.get("tracker") or {}).get(sec, {}).get(k))
+        if panel is not None:
+            return panel
+    return next((m for m in (printed_time(r) for r in reversed(replies[-6:-1])) if m is not None), None)
+
+
 def part_of_day(minutes: int) -> str:
     h = (minutes % 1440) / 60
     return ("night" if h < 5 or h >= 21 else "dawn" if h < 7 else "morning" if h < 11 else "midday" if h < 14 else "afternoon" if h < 17 else "evening")
@@ -113,7 +166,10 @@ def current(story: dict) -> int | None:
     st = (story.get("tracker") or {}).get("_clock")
     if st is not None:
         return st["min"]
-    return parse_time(settings(story)["start"]) if is_on(story) else None
+    if not is_on(story):
+        return None
+    told = story_time(story)      # no time kept yet, but the story may be well under way (clock switched on mid-story, an imported save)
+    return told if told is not None else parse_time(settings(story)["start"])
 
 
 def advance(story: dict, turn: int) -> list[dict]:
@@ -132,9 +188,23 @@ def advance(story: dict, turn: int) -> list[dict]:
     st = tr.get("_clock")
     prev = dict(st) if st else None
     before = st["min"] if st else None
-    narrated = parse_time(seen) if seen not in (None, "") and (st is None or str(seen) != st.get("shown")) else None
+    narrated = None
+    if seen not in (None, "") and (st is None or str(seen) != st.get("shown")):
+        narrated = latest_in(seen) if parse_time(seen) is not None else None
     if st is None:
-        st = {"min": (start + mpt) % 1440, "day": day, "t": turn, "shown": None}
+        so_far = (story.get("turns") or [])[:2 * turn + 1]       # never look past the reply being counted (the side panel can be rebuilt turn by turn)
+        replies = [x for x in so_far if x.get("role") == "assistant"]
+        here = printed_time(replies[-1].get("text", "")) if replies else None
+        if here is not None:                                     # this reply says what time it is
+            st, narrated = {"min": here, "day": day, "t": turn, "shown": None}, None
+        else:
+            snap = (replies[-1].get("before") or {}).get("tracker") if replies else None      # the side panel as it was before this reply
+            earlier = story_time(story if snap is None else {**story, "tracker": snap}, replies[:-1])
+            st = {"min": ((start if earlier is None else earlier) + mpt) % 1440, "day": day, "t": turn, "shown": None}
+            if len(replies) > 1 and narrated is not None:        # mid-story: a side-panel time this reply did not change is old news, not the new time
+                sec, k = tf["id"].split(".", 1)
+                if (narrated == earlier) if snap is None else (seen == (snap.get(sec) or {}).get(k)):
+                    narrated = None
     elif st["t"] == turn:                      # a second pass over the same reply: only a new day or the narrator's own time can change it
         if day and day != st["day"]:
             st.update(min=start, day=day)
@@ -162,16 +232,20 @@ def note(story: dict) -> str:
     """The hidden note telling the narrator the time and the day of the week (empty when both are off)."""
     wd = current_weekday(story)
     wname = WEEKDAYS[wd] if wd is not None else ""
-    day = _day(story)
+    day = _day(story).strip()
+    if re.fullmatch(r"\d+", day):
+        day = f"Day {day}"
+    elif wname and day.lower() == wname.lower():
+        day = ""
     wf = _wd_field(story)
     if not is_on(story):
         if not wname:
             return ""
-        return (f"[CALENDAR, kept by the app: today is {wname}" + (f" (Day {day})" if day else "") + ". When a new day begins, the next weekday follows; keep schedules, classes, work and events consistent with it"
+        return (f"[CALENDAR, kept by the app: today is {wname}" + (f" ({day})" if day else "") + ". When a new day begins, the next weekday follows; keep schedules, classes, work and events consistent with it"
                 + (" and print it in the status line as Weekday: Name" if wf else "") + ". Do not print the weekday otherwise.]")
     cfg, m = settings(story), current(story)
     tf = _field(story, ("time", "clock", "time of day"))
-    return (f"[CLOCK, kept by the app: it is now {fmt(m)} ({part_of_day(m)})" + (f" on {wname}" if wname else "") + (f"{', ' if wname else ' on '}Day {day}" if day else "") + f". Each reply moves time on by about {cfg['minutes']} minutes unless the story skips time; "
+    return (f"[CLOCK, kept by the app: it is now {fmt(m)} ({part_of_day(m)})" + (f" on {wname}" if wname else "") + (f"{', ' if wname else ' on '}{day}" if day else "") + f". Each reply moves time on by about {cfg['minutes']} minutes unless the story skips time; "
             "keep light, meals, curfews and schedules consistent with it, and when the story jumps ahead (a night's sleep, a long march) say so plainly"
             + (" and print the new time in the status line as Time: HH:MM" if tf else "") + (" and the new day as Weekday: Name" if wf and wname else "") + ". Do not print the clock otherwise.]")
 

@@ -71,6 +71,9 @@ async function avatarLibraryInit() {
   const list = await api("/avatars");
   $("avLibSel").innerHTML = list.length ? list.map((a) => `<option value="${esc(a.id)}" ${story.avatar_id === a.id ? "selected" : ""}>${esc(avLabel(a))}</option>`).join("") : '<option value="">(library is empty)</option>';
   $("avLibUse").onclick = async () => { const id = $("avLibSel").value; if (!id) return; await useLibraryAvatar(id); showPlayer(); };
-  $("avLibSave").onclick = async () => { try { const r = await api(`/stories/${story.id}/avatar/save-to-library`, { method: "POST" }); story = r.story; $("avLibNote").textContent = `Saved to the library as “${r.avatar.name}”.`; avatarLibraryInit(); } catch (e) { $("avLibNote").textContent = e.message; } };
+  $("avLibSave").onclick = async () => {
+    const from = list.find((a) => a.id === story.avatar_id), mine = story.avatar || {}, keys = SETUP_AV_FIELDS.map(([k]) => k);
+    if (from && keys.some((k) => (from.sheet[k] || "") !== (mine[k] || "")) && !confirm(`Replace the saved avatar “${avLabel(from)}” with this story's version?\n\nAnything filled in or changed for this story, including story clues, will go into the saved avatar. Press Cancel to keep it as it is.`)) return;
+    try { const r = await api(`/stories/${story.id}/avatar/save-to-library`, { method: "POST" }); story = r.story; $("avLibNote").textContent = `Saved to the library as “${r.avatar.name}”.`; avatarLibraryInit(); } catch (e) { $("avLibNote").textContent = e.message; } };
   $("avLibMan").onclick = showAvatarLibrary;
 }

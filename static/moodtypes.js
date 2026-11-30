@@ -13,7 +13,7 @@ async function showMoodTypes(startName, back) {
   const inCat = (id) => list.filter((m) => m.category === id && (adultOk || !m.nsfw)).sort((a, b) => a.name.localeCompare(b.name));
   modal(`<h2>🗂 Image categories</h2>
     <div class="hint">Every picture the app can draw is in a category. The defaults are Expressions, Actions, and three adult ones, Positions, Finishes and Other adult: rename them, change them, add your own. Each category is also a batch set: wherever you pick what to draw for a character, “All: &lt;category&gt;” draws every picture in it. For each picture you can change what it draws, how it is framed, when the narrator should use it, and flag it adult (NSFW). You always see the exact prompt that is sent.</div>
-    <div class="mtwrap"><div class="mtlist"><input id="mtFilter" placeholder="Search…"><div id="mtItems"></div><button id="mtNew" class="primary" style="width:100%;margin-top:6px">＋ New picture</button><button id="mtCats" style="width:100%;margin-top:4px">⚙ Edit categories</button></div>
+    <div class="mtwrap"><div class="mtlist"><input id="mtFilter" placeholder="Search…"><div id="mtItems"></div><button id="mtNew" class="primary" style="width:100%;margin-top:6px">＋ New picture</button><button id="mtCats" style="width:100%;margin-top:4px">⚙ Edit categories</button><button id="mtDrawSets" style="width:100%;margin-top:4px">📋 Draw sets</button></div>
     <div class="mted" id="mtEd"><p class="hint">Pick a picture on the left, make a new one, or edit the categories.</p></div></div>
     <div class="actions"><span class="hint">${adultOk ? "" : "Adult pictures are hidden because this story has adult content off."}</span><span style="flex:1"></span><button id="mClose">Close</button></div>`);
   const close = () => { if (back) back(); else closeModal(); };
@@ -135,9 +135,35 @@ async function showMoodTypes(startName, back) {
   $("mtFilter").oninput = drawList;
   $("mtNew").onclick = () => open({ name: "", builtin: false, edited: false, category: cats[0].id, nsfw: false, look: "", framing: "", tags: "", framing_tags: "", note: "", sets: [], story: null }, true);
   $("mtCats").onclick = editCats;
+  $("mtDrawSets").onclick = () => { if (modalDirty && !confirm("Leave without saving the changes on this page?")) return; showDrawSets(() => showMoodTypes(cur && cur.name, back)); };
   drawList();
   const first = startName && list.find((m) => m.name === startName);
   if (first) open(first);
+}
+
+// Draw sets: the Basic and Extended lists drawn for a new character. Works with or without an open story. back = where Close returns to.
+async function showDrawSets(back) {
+  let data;
+  try { data = await api("/mood-sets"); } catch (e) { return alert(e.message); }
+  modal(`<h2>📋 Draw sets</h2>
+    <div class="hint">After you pick a face for a new character, the app can draw more pictures of them from these lists, one picture type per line. Add your own anywhere: type a name (<code>blushing</code>) or a name with what to draw (<code>blushing: embarrassed, red cheeks, hand over mouth</code>). The narrator is told to use the pictures in these sets before asking for anything new; if it does ask for a new one and you draw it, it is added to the end of the Extended set automatically. Built-in types: normal, smile, shy, surprise, sulky, fear, sad, angry, scorn, despair, combat, cute, dead, zombie. Numbers (<code>smile 2</code>) make a second version. The same lists apply to all your stories.</div>
+    <div class="grid2 dsgrid"><div class="field"><label for="msBasic">Basic set</label><textarea id="msBasic" rows="12">${esc(data.basic)}</textarea></div>
+      <div class="field"><label for="msExt">Extended set</label><textarea id="msExt" rows="12">${esc(data.extended)}</textarea></div></div>
+    <div class="hint">Every image category (Expressions, Actions, Positions, Finishes…) is also a batch set of its own, listed as “All: …” wherever you pick what to draw.</div>
+    <div class="actions"><span class="hint" id="dsMsg"></span><span style="flex:1"></span><button id="mClose">Close</button><button class="primary" id="dsSave">Save</button></div>`);
+  let saved = { basic: $("msBasic").value, extended: $("msExt").value };
+  $("mClose").onclick = () => {
+    if (($("msBasic").value !== saved.basic || $("msExt").value !== saved.extended) && !confirm("Close without saving your changes to the draw sets?")) return;
+    modalDirty = false;
+    if (back) back(); else closeModal();
+  };
+  $("dsSave").onclick = async () => {
+    try {
+      const r = await api("/mood-sets", { method: "PUT", body: { basic: $("msBasic").value, extended: $("msExt").value } });
+      config = await api("/config");
+      $("msBasic").value = r.basic; $("msExt").value = r.extended; saved = r; modalDirty = false; $("dsMsg").textContent = "✔ Saved.";
+    } catch (e) { $("dsMsg").textContent = e.message; }
+  };
 }
 
 // The Prompt window of one picture: the exact words it was drawn from (or, for older pictures, what would be sent now), editable, with "Draw again from this".

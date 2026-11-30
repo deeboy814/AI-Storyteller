@@ -54,6 +54,18 @@ footer { padding: 8px 16px 16px; border-top: 1px solid var(--line); }
 .chip { border-radius: 999px; font-size: 13px; padding: 5px 13px; text-align: left; }
 .inputrow { display: flex; gap: 8px; align-items: flex-end; }
 #input { flex: 1; resize: none; max-height: 160px; min-height: 40px; }
+.rulechk li { margin-bottom: 3px; } .rcfine { font-size: 11.5px; padding: 1px 8px; margin-left: 4px; white-space: nowrap; } .rulechk.done { border-left-color: var(--accent); }
+.okchecks { margin: 2px 0 8px 26px; font-size: 13px; } .okrow { display: flex; gap: 8px; align-items: center; margin: 4px 0; } .okrow span { flex: 1; min-width: 0; } .okrow button { flex: none; font-size: 12px; padding: 2px 9px; }
+.cutnote { margin: 6px 0; padding: 7px 10px; border: 1px solid var(--line); border-left: 3px solid #d9a441; border-radius: 8px; font: 13px/1.45 system-ui, sans-serif; } .cutnote button { font-size: 12px; padding: 2px 10px; margin: 0 6px; } .cutnote span { color: var(--muted); }
+.cardnotes { margin: 4px 0 10px; padding: 9px 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 8px; font-size: 13px; line-height: 1.45; } .cardnotes ul { margin: 5px 0 0 18px; padding: 0; }
+.cardout { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); } #libCard { cursor: pointer; }
+.dsgrid { grid-template-columns: 1fr 1fr; } .dsgrid textarea { width: 100%; } @media (max-width: 640px) { .dsgrid { grid-template-columns: 1fr; } }
+.framesw { display: inline-flex; flex: none; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; height: 40px; }
+.framesw button { border: 0; border-radius: 0; background: var(--panel2); color: var(--muted); font-size: 12.5px; padding: 0 9px; }
+.framesw button + button { border-left: 1px solid var(--line); }
+.framesw button.armed { background: var(--accent); color: #fff; font-weight: 600; }
+.framesw.off { opacity: .45; }
+.frametag { display: inline-block; font-size: 11px; line-height: 1.5; padding: 0 7px; margin-right: 7px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-style: normal; vertical-align: 1px; float: left; }
 
 #modal { position: fixed; inset: 0; background: rgba(5, 4, 12, .7); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 10; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; width: min(760px, 100%); max-height: 90vh; overflow-y: auto; padding: 20px; }
@@ -88,6 +100,7 @@ footer { padding: 8px 16px 16px; border-top: 1px solid var(--line); }
   .inputrow { gap: 6px; flex-wrap: wrap; }
   .inputrow button.icon { width: 38px; height: 38px; }
   .inputrow #input { flex: 1 1 100%; order: -1; }
+  .framesw { height: 38px; }
   input, select, textarea { font-size: 16px; }   /* stops iOS from zooming into fields */
   #modal { padding: 0; align-items: stretch; }
   .card { width: 100%; max-height: 100%; border-radius: 0; padding: 16px 14px 24px; }
@@ -444,6 +457,11 @@ body.bdswap.has-backdrop::before { opacity: 0; }
 .nowscene figcaption { font: 11.5px/1.35 system-ui, sans-serif; color: var(--muted); margin-top: 3px; }
 .nowscbtn { position: absolute; top: 5px; right: 5px; display: flex; gap: 3px; opacity: 0; transition: opacity .15s; } .nowscene:hover .nowscbtn { opacity: 1; }
 .nowscbtn button { font-size: 12px; padding: 1px 6px; border-radius: 8px; background: rgba(0,0,0,.65); border: 1px solid var(--line); }
+.scnav { display: flex; align-items: center; gap: 6px; margin: 2px 0 5px; font: 12px/1.3 system-ui, sans-serif; color: var(--muted); }
+.scnav span { flex: 1; text-align: center; min-width: 0; }
+.scnav button { padding: 2px 10px; font-size: 13px; }
+.scnav button:disabled { opacity: .35; cursor: default; }
+@media (hover: none) { .nowscbtn { opacity: 1; } .nowscbtn button { padding: 5px 10px; font-size: 14px; } .scnav button { padding: 7px 14px; font-size: 15px; } }
 /* scene picture as a banner: a wide strip cropped to the middle of the picture, above or below the narration */
 .scenefig.banner { margin: 4px 0 14px; }
 .scenefig.banner img.scene { width: 100%; max-width: 100%; height: clamp(170px, 36vw, 330px); max-height: none; object-fit: cover; object-position: center 28%; border-radius: 10px; }
@@ -587,6 +605,11 @@ body.booting #app{visibility:hidden}
 .suclue { margin: 4px 0 8px; padding: 8px 10px; border-left: 3px solid var(--accent2); background: var(--panel2); border-radius: 0 8px 8px 0; font-size: 13px; }
 .suopt input, .sustyle input { width: auto; flex: none; padding: 0; margin: 3px 0 0; }
 .suopt > span, .sustyle > span { flex: 1; min-width: 0; }
+#suLib { max-width: 100%; }
+.sutag { font-weight: 400; color: var(--accent2); margin-left: 4px; }
+.card textarea.short.suone { min-height: 38px; }
+.supic { display: block; max-width: 140px; max-height: 180px; border-radius: 8px; margin: 4px 0 8px; }
+.supic.hidden { display: none; }
 
 /* ---- side panel, tabbed style: underline tabs, a "you" card, cards for people ---- */
 #sidebar { padding: 0 0 16px; }
@@ -706,7 +729,7 @@ button.icon.lbl { width: auto; padding: 0 12px; gap: 6px; font-size: 14px; } but
 .mted { min-width: 0; max-height: 62vh; overflow: auto; } .mthead { display: flex; gap: 8px; align-items: center; } .mthead input { flex: 1; font-weight: 600; }
 .mtscope { margin: 6px 0; display: flex; gap: 14px; flex-wrap: wrap; } textarea.mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
 .mtpic { display: flex; gap: 10px; align-items: flex-start; margin-bottom: 6px; } .mtpic img { width: 110px; border-radius: 8px; }
-@media (max-width: 700px) { .mtwrap { grid-template-columns: 1fr; } .mtlist { max-height: 28vh; border-right: 0; } }
+@media (max-width: 700px) { .mtwrap { grid-template-columns: 1fr; } .mtlist { max-height: none; overflow: visible; border-right: 0; padding-right: 0; } .mtlist #mtItems { max-height: 24vh; overflow: auto; } }
 
 .catrow { border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; margin-bottom: 8px; } .cathead { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; } .cathead .cN { flex: 1; min-width: 120px; font-weight: 600; }
 .mtsets { display: flex; gap: 12px; padding-top: 6px; }
@@ -824,9 +847,100 @@ button.icon.lbl { width: auto; padding: 0 12px; gap: 6px; font-size: 14px; } but
 
 /* picture bin: the Undo bar and the bin window */
 .binbar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 70px; z-index: 9100; display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 24px); padding: 10px 14px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); box-shadow: 0 6px 24px rgba(0,0,0,.5); font-size: 14px; }
+.bklist { max-height: 260px; overflow-y: auto; margin: 6px 0; border: 1px solid var(--line); border-radius: 8px; }
+.bkrow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--line); } .bkrow:last-child { border-bottom: 0; }
+.bkrow > span { flex: 1; min-width: 190px; color: var(--text); } .bkrow small { display: block; opacity: .75; } .bkrow button { width: auto !important; padding: 4px 9px; font-size: 12px; }
 .bingrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; margin: 10px 0; }
 .binitem { margin: 0; display: flex; flex-direction: column; gap: 6px; border: 1px solid var(--line); border-radius: 10px; padding: 8px; }
 .binitem img, .binitem .binnone { width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 7px; }
 .binitem .binnone { display: flex; align-items: center; justify-content: center; opacity: .6; }
 .binitem figcaption { display: flex; flex-direction: column; gap: 3px; font-size: 13px; overflow-wrap: anywhere; }
 .binitem .binbtns { display: flex; gap: 6px; justify-content: space-between; align-items: center; }
+
+/* the character gallery: the title, filters and move bar stay put; only the pictures scroll */
+.card.glcard { display: flex; flex-direction: column; height: 92vh; max-height: 92vh; width: min(980px, 100%); overflow: hidden; }
+.card.glcard > * { flex-shrink: 0; }
+.card.glcard > .glgrid { flex: 1 1 0; min-height: 150px; overflow-y: auto; overscroll-behavior: contain; }
+.glhead { display: flex; align-items: center; gap: 8px; } .card.glcard .glhead h2 { flex: 1; min-width: 0; margin: 0; }
+.card.glcard .glhead button, .card.glcard .glbar button, .card.glcard .glbtns button { width: auto; white-space: nowrap; }
+.glfilters, .glbar, .glactions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.card.glcard .glfilters label, .card.glcard .glactions label { display: flex; align-items: center; gap: 5px; margin: 0; font-size: 13px; min-width: 0; }
+.card.glcard .glfilters select, .card.glcard .glactions select { width: auto; max-width: 230px; min-width: 0; margin: 0; }
+.card.glcard .glfilters .chk input { width: auto; margin: 0; }
+.glbar { margin: 8px 0; font-size: 13px; } .glspace { flex: 1; }
+.card.glcard .glfilterbtn { display: none; } .card.glcard .glfilterbtn.on { border-color: var(--accent); }
+.glfilters { margin-bottom: 8px; }
+.glgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; align-content: start; padding: 2px 4px 2px 0; border-top: 1px solid var(--line); }
+.glempty { grid-column: 1 / -1; }
+.glitem { margin: 0; min-width: 0; }
+.glitem figcaption { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 1px 4px; font-size: 12px; line-height: 1.3; }    /* name and 🔍 on the first line, the labels on their own full-width line(s) */
+.glitem figcaption b { grid-column: 1; grid-row: 1; overflow-wrap: break-word; }
+.glitem figcaption a { grid-column: 2; grid-row: 1; text-decoration: none; padding: 0 2px 0 4px; }
+.glitem figcaption small { grid-column: 1 / -1; opacity: .75; overflow-wrap: break-word; }
+.gltag { display: inline-block; max-width: 100%; }    /* each label stays whole and moves to the next line as one piece */
+.card .glitem .glpick { position: relative; display: block; width: 100%; padding: 0; border: 3px solid transparent; border-radius: 10px; background: none; cursor: pointer; }
+.card .glitem .glpick img, .card .glitem .glpick video { width: 100%; height: auto; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 7px; display: block; pointer-events: none; }    /* a tap goes to the tile itself: a video would otherwise pass it on a second time and undo the pick */
+.card .glitem.on .glpick { border-color: var(--accent); }
+.gltick { position: absolute; top: 6px; left: 6px; width: 22px; height: 22px; border-radius: 50%; border: 2px solid #fff; background: rgba(0,0,0,.45); color: transparent; font-size: 14px; line-height: 18px; text-align: center; }
+.glitem.on .gltick { background: var(--accent); color: #fff; }
+.card.glcard .glstatus { max-height: 3.6em; overflow-y: auto; margin: 4px 0 0; } .card.glcard .glstatus:empty { display: none; }
+.glactions { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 6px; } .glactions.hidden { display: none; }
+.glbtns { display: flex; gap: 8px; margin-left: auto; }
+@media (max-width: 760px) {
+  .card.glcard { height: 100%; max-height: 100%; padding: calc(8px + env(safe-area-inset-top)) 10px calc(10px + env(safe-area-inset-bottom)); }
+  .card.glcard .mobclose { display: none; }    /* the title row has its own ✕, which saves a whole row of screen */
+  .card.glcard .glhead h2 { font-size: 16px; line-height: 1.2; overflow-wrap: break-word; } .glsub { display: none; }    /* phones: just the character's name, on two lines if it needs them */
+  .glhead { gap: 5px; }
+  .card.glcard .glhead button, .card.glcard .glbar button { padding: 6px 9px; font-size: 13px; }
+  .card.glcard .glhint { display: none; }
+  .glbar { gap: 6px; margin: 6px 0; } .glbar .glspace { display: none; } .glbar b { order: 5; flex-basis: 100%; font-size: 12px; }
+  .card.glcard .glfilterbtn { display: inline-block; margin-right: auto; }
+  .glfilters { display: none; } .glfilters.open { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .card.glcard .glfilters label { flex-direction: column; align-items: stretch; gap: 2px; font-size: 12px; } .card.glcard .glfilters label.chk { flex-direction: row; align-items: center; grid-column: 1 / -1; }
+  .card.glcard .glfilters select, .card.glcard .glactions select { width: 100%; max-width: none; padding: 6px 8px; }
+  .glgrid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .gltick { width: 20px; height: 20px; top: 4px; left: 4px; line-height: 16px; font-size: 12px; }
+  .glactions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; } .card.glcard .glactions label { flex-direction: column; align-items: stretch; gap: 2px; font-size: 12px; }
+  .glbtns { grid-column: 1 / -1; margin: 0; } .card.glcard .glbtns button { flex: 1; padding: 9px 6px; }
+}
+
+/* the missing-picture chart: the window layout is the gallery's (.glcard); only the table scrolls, and its names and headings stay in view */
+.mcfilters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 0 4px; }
+.card.glcard .mcfilters label { display: flex; align-items: center; gap: 5px; margin: 0; font-size: 13px; min-width: 0; } .card.glcard .mcfilters label.hidden { display: none; }
+.card.glcard .mcfilters select { width: auto; max-width: 220px; min-width: 0; margin: 0; } .card.glcard .mcfilters .chk input { width: auto; margin: 0; }
+.mcsum { font-size: 13px; font-weight: 600; margin: 2px 0 6px; }
+.card.glcard > .mcwrap { flex: 1 1 0; min-height: 150px; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line); border-radius: 8px; }
+.mctable { border-collapse: separate; border-spacing: 0; font-size: 12px; }
+.mctable th, .mctable td { padding: 4px; border-bottom: 1px solid var(--line); border-right: 1px solid var(--line); text-align: center; vertical-align: middle; background: var(--panel); }
+.mctable thead th, .mctable thead td { position: sticky; top: 0; z-index: 2; vertical-align: top; }
+.mctable tbody th { position: sticky; left: 0; z-index: 1; text-align: left; width: 96px; min-width: 96px; max-width: 96px; overflow-wrap: break-word; font-weight: 600; }
+.mctable thead td:first-child { left: 0; z-index: 3; }
+.mctable thead th { width: 82px; min-width: 82px; max-width: 82px; }
+.mctitle { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: break-word; } .mctable thead small { display: block; opacity: .7; font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card.glcard .mctable .mcfill { width: 100%; margin-top: 3px; padding: 3px 2px; font-size: 11px; white-space: nowrap; }
+.mctable td a img, .mctable td a video { pointer-events: none; }    /* the tap goes to the link once (a video would pass it on a second time) */
+.mctable td a { display: block; }
+.mctable td img { display: block; width: 62px; height: 82px; object-fit: cover; border-radius: 5px; margin: 0 auto; } .mctable td video { width: 62px; height: 82px; object-fit: cover; border-radius: 5px; margin: 0 auto; }
+.card.glcard .mctable .mcgap, .mcwait, .mcno { display: flex; align-items: center; justify-content: center; width: 62px; height: 82px; margin: 0 auto; border-radius: 5px; }
+.card.glcard .mctable .mcgap { padding: 0; border: 2px dashed var(--line); background: none; font-size: 22px; cursor: pointer; } .card.glcard .mctable .mcgap:hover { border-color: var(--accent); }
+.mcwait { font-size: 20px; border: 2px dashed var(--accent); } .mcno { opacity: .4; }
+@media (max-width: 760px) {
+  .mcfilters { display: grid !important; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .card.glcard .mcfilters label { flex-direction: column; align-items: stretch; gap: 2px; font-size: 12px; } .card.glcard .mcfilters label.chk { flex-direction: row; align-items: center; grid-column: 1 / -1; }
+  .card.glcard .mcfilters select { width: 100%; max-width: none; padding: 6px 8px; }
+  .mctable tbody th { width: 74px; min-width: 74px; max-width: 74px; font-size: 11px; }
+  .mctable thead th { width: 70px; min-width: 70px; max-width: 70px; }
+  .mctable td img, .mctable td video, .card.glcard .mctable .mcgap, .mcwait, .mcno { width: 56px; height: 74px; }
+}
+
+/* compare before replacing: its own layer, above the other windows */
+#pcmp { position: fixed; inset: 0; z-index: 9200; background: rgba(5, 4, 12, .82); display: flex; align-items: center; justify-content: center; padding: 12px; }
+.pcmpcard { display: flex; flex-direction: column; gap: 10px; width: min(760px, 100%); height: min(760px, 100%); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+.pcmphead { display: flex; align-items: flex-start; gap: 8px; } .pcmphead h2 { flex: 1; min-width: 0; margin: 0; font: 600 18px Georgia, serif; overflow-wrap: break-word; } .pcmphead h2 small { display: block; font: 13px system-ui, sans-serif; color: var(--muted); }
+.pcmppics { flex: 1 1 0; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: minmax(0, 1fr); gap: 10px; }
+.pcmppics figure { margin: 0; display: flex; flex-direction: column; min-height: 0; min-width: 0; } .pcmppics figcaption { text-align: center; font-weight: 600; font-size: 13px; padding-bottom: 4px; }
+.pcmppics a { flex: 1; min-height: 0; display: block; } .pcmppics img { width: 100%; height: 100%; object-fit: contain; display: block; } .pcmppics video { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+.pcmpbtns { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; } .pcmpbtns button { display: flex; flex-direction: column; align-items: center; justify-content: flex-start; gap: 2px; padding: 8px 6px; } .pcmpbtns small { font-size: 11px; font-weight: 400; opacity: .85; line-height: 1.25; }
+.pcmpfoot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; } .pcmpfoot label { display: flex; gap: 6px; align-items: center; margin: 0; color: var(--muted); } .pcmpfoot input { width: auto; } .pcmpfoot small { opacity: .8; }
+.card label.imcompare { display: flex; align-items: center; gap: 5px; margin: 0; font-size: 12px; } .card label.imcompare input { width: auto; margin: 0; }
+@media (max-width: 760px) { #pcmp { padding: 0; } .pcmpcard { height: 100%; border-radius: 0; padding: 10px 10px calc(10px + env(safe-area-inset-bottom)); } .pcmppics { gap: 6px; } }

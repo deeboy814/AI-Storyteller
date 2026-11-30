@@ -28,7 +28,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import appstatus, backup, localfix, beats, bugreport, characters, clock, images, inventory, lore, moods, statsheet, rules, importer, localrt, picturebin, portrait_import, prompting, providers, store, tracker, usage
+from . import appstatus, backup, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, rules, importer, localrt, picturebin, portrait_import, prompting, providers, savepoints, store, tracker, usage
 
 ROOT = Path(__file__).resolve().parent.parent
 # ---------------- keep-warm: refresh Claude's prompt cache while you're away ----------------
@@ -161,6 +161,34 @@ def code_status():
 async def _provider_error(_request: Request, exc: providers.ProviderError):
     """An AI service refused or could not be reached: say so plainly instead of a bare "Internal Server Error"."""
     return JSONResponse({"detail": str(exc)}, status_code=502)
+
+
+# Compare before replacing: when the player's own action puts a new picture where one already was, the reply says so and the page shows both side by side.
+_replaced_now: contextvars.ContextVar[list | None] = contextvars.ContextVar("replaced_now", default=None)
+_COMPARE_ROUTES = re.compile(r"/api/stories/[^/]+/cast/[^/]+/(generate|mood/[^/]+|outfit-pic/[^/]+/[^/]+|place-pic/[^/]+/[^/]+|from-image|copy-picture|choose|extras/assign)$")
+
+
+def _note_replaced(s: dict, ch: dict, field: str, key: str, mood: str, old: str, new: str, item: str = "") -> None:
+    got = _replaced_now.get()
+    if got is not None:
+        f = _portrait_file(old.split("?")[0])
+        got.append({"sid": s["id"], "slug": ch["slug"], "char": ch.get("name", ""), "field": field, "key": key, "mood": mood, "old": old, "new": new, "item": item,
+                    "video": bool(f and picturebin.clips_of(f)) if not item else False})
+
+
+@app.middleware("http")
+async def _tell_replaced(request: Request, call_next):
+    if request.method != "POST" or not _COMPARE_ROUTES.search(request.url.path):
+        return await call_next(request)
+    got: list[dict] = []
+    token = _replaced_now.set(got)
+    try:
+        response = await call_next(request)
+    finally:
+        _replaced_now.reset(token)
+    if got and response.status_code < 400:
+        response.headers["X-Picture-Replaced"] = json.dumps(got[:3])      # plain ASCII (other letters are written as \u codes)
+    return response
 
 
 @app.middleware("http")
@@ -368,22 +396,53 @@ def _steady_on(cfg: dict) -> bool:
 
 
 def _est_tokens(text: str) -> int:
-    return int(len(text) / 3.4) + 1          # rough: English prose and JSON average about 3.4 characters per token
+    """Roughly how many tokens a local model makes of a text, on the careful side: measured stories ran about 3.5 to 4 characters per token; other
+    scripts and emoji take far more tokens per character."""
+    plain = sum(1 for ch in text if ch < "\x80")
+    return int(plain / 3.5 + (len(text) - plain) * 0.9) + 1
 
 
-def _fit_context(system, messages: list[dict], cfg: dict) -> tuple[int, bool]:
-    """Local mode: drop the oldest history until the request fits the model's window (a full window makes Ollama silently cut the START, which is the
-    story prompt). Returns (messages dropped, still too big). The newest exchange is always kept."""
-    room = int(cfg.get("num_ctx", 8192)) - min(int(cfg.get("max_tokens", 1500)), 1500) - 200
-    base = _est_tokens(providers.system_text(system))
-    dropped = 0
-    while len(messages) > 2 and base + sum(_est_tokens(m["content"]) for m in messages) > room:
+OLLAMA_OVERHEAD = 900      # tokens kept free for what a model's own template adds (one model adds about 500) and for the estimate being a little low
+MIN_REPLY = 800            # a reply with less room than this is not worth starting
+
+
+def _reply_reserve(story: dict | None, window: int, max_reply: int) -> int:
+    """How much of the window to keep free for the reply: more for a story whose recent replies are long, so short-reply stories keep more history."""
+    recent = [x.get("text", "") for x in ((story or {}).get("turns") or []) if x.get("role") == "assistant"][-6:]
+    want = int(max(map(_est_tokens, recent)) * 1.4) if recent else window // 4
+    return max(min(max_reply, 1500), min(want, max_reply, window // 3))
+
+
+def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict | None = None) -> dict:
+    """Makes a narrator request fit an Ollama model's window, whether or not local mode is on. Ollama never reports an overfull request: it silently
+    cuts it (for some models the whole story prompt, which the app puts in the oldest message), and a reply that fills the window makes it forget the
+    start while still writing. So the oldest history is left out here (in place), room is kept for the reply, and the reply is limited to that room.
+    Returns {"max_tokens", "dropped", "window", "limited", "error"}; with an error nothing should be sent. Other services are left alone."""
+    max_reply = int(cfg.get("max_tokens", 1500))
+    out = {"max_tokens": max_reply, "dropped": 0, "window": 0, "limited": False, "error": ""}
+    if (prov or {}).get("type") != "ollama":
+        return out
+    window = int(cfg.get("num_ctx", 8192))
+    reserve, floor = _reply_reserve(story, window, max_reply), min(max_reply, MIN_REPLY)
+    fixed = _est_tokens(providers.system_text(system)) + OLLAMA_OVERHEAD
+    size = lambda: fixed + sum(_est_tokens(m["content"]) + 6 for m in messages)
+    count = len(messages)
+    while len(messages) > 3 and window - size() < reserve:      # the last exchange and the new move stay while there is a usable reply left
         del messages[:2]
-        dropped += 2
-        if messages and messages[0]["role"] != "user":
+        while len(messages) > 1 and messages[0]["role"] != "user":
             del messages[0]
-            dropped += 1
-    return dropped, base + sum(_est_tokens(m["content"]) for m in messages) > room
+    if window - size() < floor and len(messages) > 1:
+        del messages[:-1]
+    out.update(window=window, dropped=count - len(messages))
+    room = window - size()
+    if room < floor:
+        need = (size() + reserve + 2047) // 2048 * 2048
+        out["error"] = (f"Nothing was sent: this story's instructions and your move need about {size():,} tokens, and this model's window is {window:,}, which leaves no room "
+                        f"for a reply. The model would silently lose part of the story. Raise Context size (⚙ Settings → Story & narration) to at least {need:,}, shorten the story prompt, "
+                        "or choose another narrator. A bigger window needs more memory and can be slower.")
+        return out
+    out.update(max_tokens=min(max_reply, room), limited=room < max_reply)
+    return out
 
 
 def _clean_alts(items) -> list[dict]:
@@ -492,6 +551,7 @@ class ImportIn(BaseModel):
     model: str | None = None
     build_cards: bool = False           # the AI helper builds character cards (look, personality, bio, key events) from the save
     nsfw: bool = False                  # the save has adult content: turns the story's adult setting on and tells the helper AI to carry explicit events over uncensored
+    keep_save: bool = True              # keep a copy of the finished import (savepoints.py), to fork new stories from it later without any AI work
 
 
 AVATAR_FIELDS = ("name", "gender", "age", "appearance", "personality", "background", "abilities")
@@ -508,6 +568,7 @@ class TurnIn(BaseModel):
     cmds: list[str] = []            # story commands sent along with this move: "continue", "fight", "adult" (see COMMANDS)
     cmd_opts: dict = {}             # options for them, e.g. {"act_for_me": true} for "fight"
     roll: dict | None = None        # a dice check the app made for this move (see /api/stories/{sid}/roll); sent to the narrator as the final outcome
+    frame: str = ""                 # how the typed move is meant: "do", "say", "story", or "" for as typed (see prompting.move_text)
 
 
 # Story commands: instructions the player can send along with a move. They are added to that request only (never stored as text in the story); the player's turn
@@ -553,6 +614,11 @@ def _command_note(story: dict, cmds: list[str], opts: dict) -> str:
             raise HTTPException(400, "Adult content is switched off for this story (📝 Story → ⚙ Writing & panel → Content).")
         out.append(COMMANDS[c][1] + ((FIGHT_ACT if (opts or {}).get("act_for_me") else FIGHT_NO_ACT) if c == "fight" else ""))
     return "(OOC: " + " ".join(out) + ")" if out else ""
+
+
+def _frame(frame: str, cmds: list[str] | None = None) -> str:
+    """The Do / Say / Story choice that goes with a move. Continue, Improvise and Out of character say what the move is themselves, so they drop it."""
+    return frame if frame in ("do", "say", "story") and not {"continue", "improvise", "ooc"} & set(cmds or []) else ""
 
 
 def _story(sid: str) -> dict:
@@ -672,14 +738,14 @@ def _after_reply_free(saved: dict) -> None:
 
 
 def _beats_persist(sid: str, story: dict) -> None:
-    """Keep which beats have gone out (their `fired` move) without overwriting anything else the player changed meanwhile."""
-    mine = {i["id"]: i.get("fired") for i in beats.get(story)["items"]}
+    """Keep which beats have gone out (their `fired` move) or have had their time come (`met`) without overwriting anything else the player changed meanwhile."""
+    mine = {i["id"]: (i.get("fired"), i.get("met")) for i in beats.get(story)["items"]}
     fresh = _story(sid)
     fb = beats.get(fresh)
-    if any(i.get("fired") != mine.get(i["id"], i.get("fired")) for i in fb["items"]):
+    if any((i.get("fired"), i.get("met")) != mine.get(i["id"], (i.get("fired"), i.get("met"))) for i in fb["items"]):
         for i in fb["items"]:
             if i["id"] in mine:
-                i["fired"] = mine[i["id"]]
+                i["fired"], i["met"] = mine[i["id"]]
         store.save_story(fresh)
 
 
@@ -857,6 +923,10 @@ async def suggest_replies(sid: str):
     s = _story(sid)
     s["reply_options"] = {"for": len(s["turns"]), "options": opts}
     store.save_story(s)
+    try:
+        savepoints.remember_replies(s)
+    except Exception as e:
+        bugreport.note("save point", f"suggested replies: {e}", story=sid, error=e.__class__.__name__)
     return s["reply_options"]
 
 
@@ -1178,13 +1248,45 @@ async def import_story_route(body: ImportIn):
     res = import_story(body)
     await _seed_tracker_from_import(res["story"], body.status_panel)
     res["warnings"] = warnings + res["warnings"]
+    spid = ""
+    if body.keep_save:      # kept now, and again when the cards below are done
+        spid = _keep_save(res["story"]["id"], res["warnings"])
+        res["save_point"] = spid
     if body.build_cards:        # the cards take one AI call per character: a background job the dialog watches
         cfg = store.load_config()
         prov, model = _pick(cfg, body.provider, body.model) if (body.provider and body.model) else _role(cfg, res["story"], "recaps", "import cards")
         job = _new_job("import-cards", res["story"]["id"], 0)
-        asyncio.create_task(_cards_task(job, res["story"]["id"], prov, model, "", body.status_panel))
+        asyncio.create_task(_cards_task(job, res["story"]["id"], prov, model, "", body.status_panel, spid))
         res["job"] = job["id"]
     return res
+
+
+def _keep_save(sid: str, warnings: list) -> str:
+    """Keep a save point of a story that was just imported. A failure never spoils the import: the player is told."""
+    try:
+        return savepoints.create(store.load_story(sid), "import")["id"]
+    except Exception as e:
+        bugreport.note("import", f"keeping a save point: {e}", story=sid, error=e.__class__.__name__)
+        warnings.append(f"The story was imported, but a copy of the save could not be kept ({str(e)[:200] or e.__class__.__name__}). "
+                        "Before your first move, use the story's ⋯ menu on Home → 💾 Kept save to try again.")
+        return ""
+
+
+def _refresh_save(spid: str, sid: str, slugs: list | None = None) -> None:
+    """More of the import has finished (cards, a redone part): bring the save point up to date. If the story has been played meanwhile,
+    only the finished cards (`slugs`) go in."""
+    if not spid:
+        return
+    try:
+        s = store.load_story(sid)
+        if savepoints.unplayed(s):
+            savepoints.update(spid, s)
+        elif slugs:
+            savepoints.merge_cards(spid, s, slugs)
+    except KeyError:
+        pass        # the story or the save point was deleted meanwhile
+    except Exception as e:
+        bugreport.note("import", f"updating a save point: {e}", story=sid, error=e.__class__.__name__)
 
 
 def import_story(body: ImportIn):
@@ -1356,7 +1458,9 @@ AVATAR_CLUES_SYSTEM = ("You help a player invent their own character for an inte
     "as example hints a player can read and then write their own. "
     "Reply with ONLY JSON: {\"fit\": \"one sentence: who a newcomer to this world can plausibly be\", \"hints\": {\"name\": \"name style of this world, 2 to 3 examples\", "
     "\"gender\": \"\", \"age\": \"the usual range\", \"appearance\": \"what people here look and dress like\", \"personality\": \"traits that suit the story's tone\", "
-    "\"background\": \"where a newcomer could be from and why they are here\", \"abilities\": \"what a starting character can and cannot do, in the story's own terms and units\"}}. "
+    "\"background\": \"where a newcomer could be from and why they are here\", \"abilities\": \"what a starting character can and cannot do, in the story's own terms and units\"}, "
+    "\"example_name\": \"ONE single name that fits this world, only the name\"}. "
+    "The player may keep a hint (all but the name hint) on their character sheet as it is, so word each one to also read correctly there. "
     "Each hint is under 120 characters, specific to THIS world, never generic. Respect any starting-ability or stat rules in the prompt.")
 
 
@@ -1373,7 +1477,8 @@ async def avatar_clues(sid: str):
     if not isinstance(j, dict) or not isinstance(j.get("hints"), dict):
         raise HTTPException(502, "The helper model did not return clues. Try again.")
     hints = {k: " ".join(str(j["hints"].get(k) or "").split())[:160] for k in AVATAR_FIELDS}
-    return {"fit": " ".join(str(j.get("fit") or "").split())[:240], "hints": hints}
+    return {"fit": " ".join(str(j.get("fit") or "").split())[:240], "hints": hints,
+            "example_name": " ".join(str(j.get("example_name") or "").split())[:40]}
 
 
 class SetupIn(BaseModel):
@@ -1398,10 +1503,10 @@ def story_setup(sid: str, body: SetupIn):
     if body.clear_avatar and not body.avatar:
         s["avatar"], s["player_name"], s["avatar_id"], s["avatar_image"] = {}, "", "", ""
     if body.avatar:
-        sheet = {k: str(body.avatar.get(k, "")).strip()[:1500] for k in AVATAR_FIELDS if str(body.avatar.get(k, "")).strip()}
+        sheet = {k: str(body.avatar.get(k, "")).strip()[:20000] for k in AVATAR_FIELDS if str(body.avatar.get(k, "")).strip()}
         if sheet:
             s["avatar"] = sheet
-            s["player_name"] = sheet.get("name", s.get("player_name", ""))
+            s["player_name"] = sheet.get("name", "")
     if body.done:
         s["setup_done"] = True
     store.save_story(s)
@@ -1785,6 +1890,29 @@ def _face_ref_plan(prov: dict, ch: dict, mood: str, bare: bool, head: bool) -> d
     return {"url": first, "crop": "head" if head else "full"}
 
 
+def _many_people(prompt: str) -> bool:
+    """Does a tag prompt ask for more than one person ("2girls", "1girl, 1boy", "multiple girls")? A face reference would then be pasted onto the wrong people."""
+    if re.search(r"\bmultiple[ _](?:girls|boys|others|people)\b", prompt or "", re.IGNORECASE):
+        return True
+    seen = {(n, kind.lower()) for n, kind in re.findall(r"(?<![\w.])(\d)\+?[ _]?(girl|boy|other)s?\b", prompt or "", re.IGNORECASE)}      # a tag repeated twice counts once
+    return sum(int(n) for n, _ in seen) > 1
+
+
+def _one_person_face_ref(s: dict, cfg: dict, prov: dict, ch: dict, prompt: str, bare: bool, words: str, scene: str) -> dict | None:
+    """The "Keep the same face" switch for a scene or Right now picture that shows one character: the head cut from "normal 1" as {"data", "used"}, or None.
+    Only the head, because the clothes in these pictures come from the story. Never for a picture the app treats as adult, undressed or sensual, also when the
+    adult picture switch for scenes or Right now is off (bare covers the adult moment and the character's own body pictures; the words are checked here)."""
+    if s.get("nsfw") and (_is_explicit(words, cfg) or len(SENSUAL_RE.findall(words)) >= 3 or _body_kind(scene, scene, _SCENE_NUDE_RE)):
+        bare = True
+    plan = _face_ref_plan(prov, ch, "", bare, True)
+    if not plan or _many_people(prompt):
+        return None
+    try:
+        return {"data": images.head_crop(_portrait_file(plan["url"]).read_bytes(), ch.get("face_crop") or images.HEAD_CROP), "used": False}
+    except Exception:
+        return None          # an unreadable portrait: the picture is drawn as before
+
+
 def _flux_provider(cfg: dict, s: dict | None = None, model: str | None = None) -> dict:
     """FLUX.2 klein through ComfyUI, with room for two reference pictures (it keeps a character steady and can copy a whole species' look)."""
     comfy = next((p for p in cfg.get("image_providers", []) if p.get("type") == "comfyui"), None)
@@ -2026,9 +2154,12 @@ def _store_mood(s: dict, ch: dict, mood: str, data: bytes, ext: str) -> str:
         stamp += 1
     (folder / name).write_bytes(data)
     moods = ch.setdefault("moods", {})
-    if moods.get(mood):
-        ch.setdefault("alts", {}).setdefault(mood, []).insert(0, moods[mood])
+    previous = moods.get(mood)
+    if previous:
+        ch.setdefault("alts", {}).setdefault(mood, []).insert(0, previous)
     moods[mood] = url = f"/portraits/{s['id']}/chars/{ch['slug']}/{name}"
+    if previous:
+        _note_replaced(s, ch, "moods", "", mood, previous, url)
     _note_species_reference(s, ch, mood)
     tracker.apply_aliases(s)      # a generic side-panel label ("Innkeeper") becomes their name now that they have a picture
     return url
@@ -2062,9 +2193,12 @@ def _store_variant_pic(s: dict, ch: dict, field: str, key: str, mood: str, data:
     name = f"{_slug(key.replace('@', ' '))}-{_slug(mood)}-{int(time.time() * 1000)}.{ext}"
     (folder / name).write_bytes(data)
     pics = ch.setdefault(field, {}).setdefault(key, {})
-    if pics.get(mood):      # the picture being replaced goes to the picture bin, with its video
-        picturebin.put(s["id"], ch, pics[mood], {"field": field, "key": key, "mood": mood}, "replaced")
+    previous, item = pics.get(mood), None
+    if previous:            # the picture being replaced goes to the picture bin, with its video
+        item = picturebin.put(s["id"], ch, previous, {"field": field, "key": key, "mood": mood}, "replaced")
     pics[mood] = f"/portraits/{s['id']}/chars/{ch['slug']}/{name}"
+    if item:
+        _note_replaced(s, ch, field, key, mood, previous, pics[mood], item)
     return pics[mood]
 
 
@@ -3062,7 +3196,68 @@ def move_to_outfit(sid: str, slug: str, body: MoveToOutfitIn):
     return {"mood": new, "outfit": out, "story": s}
 
 
-_CLOTHES = re.compile(r"\b(blazer|blouse|skirt|shoes?|boots?|sandals|sneakers|heels|uniforms?|jackets?|coats?|hoodie|t-?shirt|shirts?|tee|dress(?:es|ed)?|gown|jeans|trousers|\w*pants|slippers?|sweatshirts?|joggers|shorts|slacks|suits?|neck-?ties?|ties?|scarf|hats?|caps?|beanie|sweater|cardigan|vest|apron|robes?|kimono|lanyard|badge|clipboard|backpack|satchel|belt|gloves?|stockings|tights|socks|leggings|bodysuit|jumpsuit|fatigues|outfit|clothes|clothing|wears?|wearing|watch|bracelets?|necklaces?|earrings?|holding|holds?|clutch(?:es|ing)?|carr(?:y|ies|ying)|tablet|phone|headset|name ?tag|bustier|bra|camisole|corset|bodice|tank|bandeau|panties|thong|lingerie|lace|garters?|cargo|headphones|armband|jewel(?:l)?ery|chains?|bag|purse|hoops?|pendant|rings?|choker|top|tee-?shirt|sneaker|platform|straps?)\b", re.IGNORECASE)
+class BulkPicsIn(BaseModel):
+    action: str                # "move" | "copy" | "delete"
+    urls: list[str]
+    outfit: str = ""           # move/copy destination: "" and no place = the usual pictures
+    place: str = ""
+
+
+@app.post("/api/stories/{sid}/cast/{slug}/pictures-bulk")
+def bulk_pictures(sid: str, slug: str, body: BulkPicsIn):
+    """The gallery: move, copy or delete several of this character's pictures at once. Pictures that cannot take part are reported, the rest still happen."""
+    if body.action not in ("move", "copy", "delete"):
+        raise HTTPException(400, "Unknown action.")
+    s = _story(sid)
+    ch = _char(s, slug)
+    found = gallery.locate(ch)
+    wanted = [u for u in dict.fromkeys(body.urls) if u in found]
+    skipped = [{"label": "A picture", "reason": "it is not one of this character's pictures any more"} for u in dict.fromkeys(body.urls) if u not in found]
+    if body.action == "delete":
+        where, card = picturebin.slots(ch), picturebin._card(ch)
+        gallery.take_off(ch, wanted)
+        for u in wanted:
+            picturebin.put(sid, ch, u, where.get(u), card=card)
+        done = len(wanted)
+    else:
+        out = " ".join(body.outfit.strip().lower().split())
+        if out and out not in (ch.get("outfits") or {}):
+            raise HTTPException(404, "That outfit is not there any more.")
+        place = _place_pic_key(s, body.place) if body.place.strip() else ""
+        field, key = gallery.destination(out, place)
+        cfg = store.load_config()
+        go = []
+        for u in wanted:
+            why = gallery.check(found[u], body.action, (field, key), out, lambda m: _unclothed(s, cfg, m))
+            if not why and body.action == "copy" and not ((f := _portrait_file(u)) and f.exists()):
+                why = "its file is missing"
+            if why:
+                skipped.append({"label": gallery._label(*found[u]), "reason": why})
+            else:
+                go.append(u)
+        order = gallery.arrival_order(go, found)
+        if body.action == "move":
+            gallery.take_off(ch, go)
+        for u in order:
+            name = " ".join(found[u][2].lower().split())
+            taken = (ch.get("moods") or {}) if field == "moods" else ((ch.get(field) or {}).get(key) or {})
+            if name in taken:
+                name = _next_free_name({"moods": taken}, name)      # nothing is ever replaced
+            if body.action == "move":
+                (ch.setdefault("moods", {}) if field == "moods" else ch.setdefault(field, {}).setdefault(key, {}))[name] = u
+            else:
+                data = _portrait_file(u).read_bytes()
+                ext = images.sniff(data)[0]
+                new = _store_mood(s, ch, name, data, ext) if field == "moods" else _store_variant_pic(s, ch, field, key, name, data, ext)
+                meta = (ch.get("pic_meta") or {}).get(u)
+                if meta:
+                    ch.setdefault("pic_meta", {})[new] = dict(meta)
+        done = len(go)
+    store.save_story(s)
+    return {"story": s, "done": done, "skipped": skipped}
+
+
+_CLOTHES =re.compile(r"\b(blazer|blouse|skirt|shoes?|boots?|sandals|sneakers|heels|uniforms?|jackets?|coats?|hoodie|t-?shirt|shirts?|tee|dress(?:es|ed)?|gown|jeans|trousers|\w*pants|slippers?|sweatshirts?|joggers|shorts|slacks|suits?|neck-?ties?|ties?|scarf|hats?|caps?|beanie|sweater|cardigan|vest|apron|robes?|kimono|lanyard|badge|clipboard|backpack|satchel|belt|gloves?|stockings|tights|socks|leggings|bodysuit|jumpsuit|fatigues|outfit|clothes|clothing|wears?|wearing|watch|bracelets?|necklaces?|earrings?|holding|holds?|clutch(?:es|ing)?|carr(?:y|ies|ying)|tablet|phone|headset|name ?tag|bustier|bra|camisole|corset|bodice|tank|bandeau|panties|thong|lingerie|lace|garters?|cargo|headphones|armband|jewel(?:l)?ery|chains?|bag|purse|hoops?|pendant|rings?|choker|top|tee-?shirt|sneaker|platform|straps?)\b", re.IGNORECASE)
 
 
 def _body_look(look: str) -> str:
@@ -3296,6 +3491,53 @@ def list_moods(sid: str | None = None):
     names |= {_mood_base(m) for k in SET_NAMES for m in (cfg.get("mood_sets") or {}).get(k, [])}
     out = [_mood_entry(cfg, s, n) for n in sorted(names)]
     return {"moods": out, "categories": _category_view(cfg), "story_nsfw": bool((s or {}).get("nsfw")), "sets": SET_NAMES}
+
+
+# ---- the Basic and Extended draw sets (the "Draw sets" window): one picture type per line, "name" or "name: what to draw" ----
+DRAW_SETS = ("basic", "extended")
+
+
+def _draw_set_text(cfg: dict, key: str) -> str:
+    looks = cfg.get("mood_looks") or {}
+    return "\n".join(f"{m}: {looks[_mood_base(m)]}" if looks.get(_mood_base(m)) else m for m in (cfg.get("mood_sets") or {}).get(key, []))
+
+
+def _draw_sets_view(cfg: dict) -> dict:
+    return {k: _draw_set_text(cfg, k) for k in DRAW_SETS}
+
+
+@app.get("/api/mood-sets")
+def get_draw_sets():
+    return _draw_sets_view(store.load_config())
+
+
+class DrawSetsIn(BaseModel):
+    basic: str
+    extended: str
+
+
+@app.put("/api/mood-sets")
+def put_draw_sets(body: DrawSetsIn):
+    """Saves both lists. A line's words after ":" are what that picture type draws; removing them (or the line) forgets them. Words kept for names in neither list stay."""
+    cfg = store.load_config()
+    sets, looks = cfg.setdefault("mood_sets", {}), dict(cfg.get("mood_looks") or {})
+    for m in [m for k in DRAW_SETS for m in sets.get(k, [])]:
+        looks.pop(_mood_base(m), None)
+    new_looks = {}
+    for key in DRAW_SETS:
+        names = []
+        for line in getattr(body, key).split("\n")[:300]:
+            name, _, words = line.partition(":")
+            name = " ".join(name.split()).lower()[:60]
+            if not name:
+                continue
+            names.append(name)
+            if words.strip():
+                new_looks[_mood_base(name)] = words.strip()[:600]
+        sets[key] = names
+    cfg["mood_looks"] = {**looks, **new_looks}
+    store.save_config(cfg)
+    return _draw_sets_view(cfg)
 
 
 @app.get("/api/image-categories/defaults")
@@ -3689,7 +3931,7 @@ async def _events_after_turn(sid: str, idx: int, ts: float | None = None) -> Non
             names = [n for n in names if not next((c.get("player") for c in s["cast"] if c["name"] == n), False)]       # the player's own events come from the notifications (free)
         if not names and not want_digest:
             return
-        move = s["turns"][idx - 1]["text"] if idx >= 1 and s["turns"][idx - 1]["role"] == "user" else ""
+        move = prompting.move_text(s["turns"][idx - 1]) if idx >= 1 and s["turns"][idx - 1]["role"] == "user" else ""
         prov, model = _events_model(cfg, s)
         if names:
             system = EVENTS_SYSTEM.format(names=", ".join(names)) + (DIGEST_RULE if want_digest else "")
@@ -5463,6 +5705,23 @@ class DrawSetIn(BaseModel):
     preset: str = "basic"            # basic / extended / cat:<category id> / action / action_adult (editable in Settings) / match (the moods your other characters have)
     moods: list[str] | None = None   # or an explicit list
     provider: str | None = None
+    outfit: str = ""                 # draw them as this outfit's pictures...
+    place: str = ""                  # ...and/or as pictures at this place (both empty = the usual pictures)
+
+
+@app.get("/api/stories/{sid}/cast/{slug}/chart-rows")
+def chart_rows(sid: str, slug: str):
+    """The missing-picture chart: the lists of picture names its rows can show (the same lists "draw a set" uses), and which names never have an outfit version."""
+    s, cfg = _story(sid), store.load_config()
+    ch = _char(s, slug)
+    adult = bool(s.get("nsfw"))
+    own = [*(ch.get("moods") or {}), *[m for f in ("outfit_pics", "place_pics") for d in (ch.get(f) or {}).values() for m in d]]
+    sets = [{"id": k, "label": v, "names": list(dict.fromkeys(moods.set_names(cfg, k, adult)))} for k, v in SET_NAMES.items()]
+    sets += [{"id": "cat:" + c["id"], "label": c["name"], "names": list(dict.fromkeys(moods.draw_names(cfg, c["id"], adult)))}
+             for c in moods.categories(cfg) if adult or not c.get("nsfw")]
+    sets = [x for x in sets if x["names"]]
+    every = {*own, *[m for x in sets for m in x["names"]]}
+    return {"sets": sets, "unclothed": sorted(m for m in every if _unclothed(s, cfg, m))}
 
 
 @app.post("/api/stories/{sid}/cast/{slug}/draw-set")
@@ -5485,7 +5744,14 @@ async def draw_mood_set(sid: str, slug: str, body: DrawSetIn):
         wanted = moods.draw_names(cfg, cid, bool(s.get("nsfw")))
     else:
         wanted = moods.set_names(cfg, body.preset, bool(s.get("nsfw")))   # the player's own Basic / Extended lists: used as written
-    todo = [m for m in dict.fromkeys(wanted) if m not in (ch.get("moods") or {})]
+    outfit, place = body.outfit.strip().lower(), _place_key(body.place)
+    if outfit and outfit not in (ch.get("outfits") or {}):
+        raise HTTPException(404, "That outfit is not there any more.")
+    if place and not any(_place_key(x["name"]) == place for x in s.get("places", [])):
+        raise HTTPException(404, "That place is not there any more.")
+    field, key = gallery.destination(outfit, place)
+    have = (ch.get("moods") or {}) if field == "moods" else ((ch.get(field) or {}).get(key) or {})
+    todo = [m for m in dict.fromkeys(wanted) if m not in have and not (outfit and _unclothed(s, cfg, m))]
     if not todo:
         raise HTTPException(400, "Nothing to draw: this character already has all of those pictures (or the set is empty).")
     job = _new_job("set", sid, len(todo))
@@ -5495,7 +5761,7 @@ async def draw_mood_set(sid: str, slug: str, body: DrawSetIn):
         for i, mood in enumerate(todo):
             j["current"] = f"Drawing “{mood}” ({i + 1} of {len(todo)})…"
             try:
-                await _draw_mood(sid, slug, mood, body.provider)
+                await _draw_mood(sid, slug, mood, body.provider, outfit=outfit, place=place)
                 j["result"]["drawn"].append(mood)
             except HTTPException as e:
                 j["result"]["failed"].append(f"{mood}: {e.detail}")
@@ -6401,10 +6667,16 @@ async def illustrate(sid: str, body: IllustrateIn):
         if body.shape in images.SHAPES:
             shape = body.shape
         scale = {"large": 1.25, "xl": 1.5}.get(art.get("scene_scale"), 0)
-        data, ext = await images.generate({**prov, "_scale": scale} if scale and prov.get("type") == "comfyui" else prov, prompt, negative, shape, refs)
+        face_ref = None
+        if len(chars) == 1 and (only := by_slug.get(chars[0].get("slug"))):       # one known character in the picture
+            undressed = bool(_scene_body_refs(s, cfg, only, chars[0]["name"], scene, True, hints.get(chars[0]["name"].lower(), ""), turn["text"]))
+            face_ref = _one_person_face_ref(s, cfg, prov, only, prompt, adult_moment or undressed, scene + " " + turn["text"][-1500:], scene)
+        drawer = {**prov, "_scale": scale} if scale and prov.get("type") == "comfyui" else prov
+        data, ext = await images.generate({**drawer, "_face_ref": face_ref} if face_ref else drawer, prompt, negative, shape, refs)
     except images.ImageError as e:
         raise HTTPException(502, str(e))
     img = {"url": _save_scene_image(sid, data, ext), "scene": scene, "provider": prov["id"], "ts": time.time(), **({"shape": body.shape} if body.shape in images.SHAPES else {}),
+           **({"face_ref": "head"} if face_ref and face_ref["used"] else {}),
            **({"adult": True} if adult_moment else {})}       # remembered so its video (Animate, auto-animate) uses the adult video model and LoRAs
     # Drawing takes a while: add the picture to the freshest copy of the story. Saving the copy loaded before drawing would undo anything that changed meanwhile
     # (the side panel, the "right now" card, the background, edits).
@@ -6916,7 +7188,8 @@ def storage_report():
     kept += [{"id": d.name, "bytes": _dir_size(d)} for d in store.IMAGES.iterdir() if d.is_dir() and d.name not in live and not (store.PORTRAITS / d.name).exists()]
     return {"stories": sorted(stories, key=lambda x: -(x["pictures"] + x["story"])), "kept_pictures": kept,
             "options": _dir_size(store.PORTRAITS, True), "thumbs": _dir_size(store.DATA / "thumbs"),
-            "avatars": _dir_size(store.PORTRAITS / "_avatars"), "bin": _dir_size(picturebin.root())}
+            "avatars": _dir_size(store.PORTRAITS / "_avatars"), "bin": _dir_size(picturebin.root()),
+            "saves": savepoints.total_bytes()}
 
 
 class CleanIn(BaseModel):
@@ -7198,7 +7471,9 @@ async def _maybe_summarize(story: dict, cfg: dict, prov: dict, model: str, narra
     keep = max(min(int(cfg.get("keep_recent", 10)), when - 2), 2)
     over = len(story["turns"]) - start
     if over <= when:
-        local = bool(cfg.get("local_mode")) and (narrator or {}).get("type") == "ollama"
+        # An Ollama narrator: fold older history into the summary early, so it is remembered when the request is trimmed to the model's window. Only where
+        # that adds no surprise cost: local mode (as before), or a memory writer that is itself an Ollama model.
+        local = (narrator or {}).get("type") == "ollama" and (bool(cfg.get("local_mode")) or (prov or {}).get("type") == "ollama")
         if not (local and over > keep + 2):
             return
         b = prompting.build(story)           # local mode: also fold history early when it would fill most of the model's window
@@ -7304,8 +7579,9 @@ async def turn(sid: str, body: TurnIn):
                 after_ = tracker._num(tr_[psec_].get(pk_))
                 tr_["_lock"] = {"stats": {r["id"]: tracker._num(tr_[r["id"].split(".", 1)[0]].get(r["id"].split(".", 1)[1])) for r in pend_pts if r["n"] > 0},
                                 "points_before": (after_ or 0) + sum(r["n"] for r in pend_pts), "points_after": after_}
-            roll = _clean_roll(body.roll) if body.roll else (rules.auto_roll(story, text) if (rules.dice_mode(story) == "auto" and not cmds) else None)
-            story["turns"].append({"role": "user", "text": text, "ts": time.time(), **({"cmds": cmds, "cmd_opts": {"act_for_me": bool((body.cmd_opts or {}).get("act_for_me"))}} if cmds else {}),
+            frame = _frame(body.frame, cmds)
+            roll = _clean_roll(body.roll) if body.roll else (rules.auto_roll(story, text) if (rules.dice_mode(story) == "auto" and not cmds and frame != "story") else None)      # narration is not an attempt, so nothing is rolled for it
+            story["turns"].append({"role": "user", "text": text, "ts": time.time(), **({"frame": frame} if frame else {}), **({"cmds": cmds, "cmd_opts": {"act_for_me": bool((body.cmd_opts or {}).get("act_for_me"))}} if cmds else {}),
                                    **({"pts": pend_pts} if pend_pts else {}), **({"roll": roll} if roll else {})})
             beats_note = beats.prepare(story, beats.moves(story))       # story beats that are due (hidden from the player; sent with this request only)
             day_locked, day_snap = bool(beats.active_locks(story)), beats.snapshot_day(story)
@@ -7314,16 +7590,19 @@ async def turn(sid: str, body: TurnIn):
             built = prompting.build(story, beats_note=_hidden_notes(story, beats_note, pend_pts, roll), local=_steady_on(cfg))
             usage.set_ctx(sid, "story narration", why=_cache_why(sid, built, cfg))
             system, messages = built.request()
-            trimmed, too_big = _fit_context(system, messages, cfg) if (cfg.get("local_mode") and prov.get("type") == "ollama") else (0, False)
             if cmd_note and messages and messages[-1]["role"] == "user":
                 messages[-1]["content"] += "\n\n" + cmd_note
             if body.note.strip() and messages and messages[-1]["role"] == "user":
                 messages[-1]["content"] += ("\n\n(OOC: This is a rewrite of your previous reply to the message above, which the player discarded. "
                                            "Write the reply again with these changes: " + body.note.strip()[:1500] + ")")
+            fit = _fit_ollama(prov, system, messages, cfg, story)
+            if fit["error"]:
+                yield _sse({"t": "error", "v": fit["error"]})
+                return
             full, use, cut_note = "", {}, ""
             async for chunk in providers.stream_chat(
                 prov, model, system, messages,
-                temperature=cfg["temperature"], max_tokens=cfg["max_tokens"], num_ctx=cfg["num_ctx"],
+                temperature=cfg["temperature"], max_tokens=fit["max_tokens"], num_ctx=cfg["num_ctx"],
                 **{**_extras(cfg), "narrator": True},
             ):
                 if isinstance(chunk, providers.Usage):
@@ -7334,13 +7613,16 @@ async def turn(sid: str, body: TurnIn):
             if use.get("cut") and _steady_on(cfg):
                 full, did = localfix.trim_unfinished(full)
                 if did:
-                    cut_note = "The reply hit the length limit, so its unfinished last sentence was removed. Raise Max reply tokens in Settings if replies are being cut often."
+                    cut_note = "The reply hit the length limit, so its unfinished last sentence was removed. Raise Longest reply in ⚙ Settings → Story & narration if replies are being cut often."
+            if use.get("cut") and fit["limited"]:
+                cut_note = (f"The reply used all the room left in this model's window (about {fit['max_tokens']:,} tokens), so it stops early. A bigger Context size (⚙ Settings → Story & narration) leaves more room."
+                            + (" Its unfinished last sentence was removed." if cut_note else ""))
             if cut_note:
                 yield _sse({"t": "note", "v": cut_note})
-            if use.get("truncated") or too_big:
-                yield _sse({"t": "note", "v": "The story prompt is bigger than the model's window, so part of it may be cut off. Raise the context size in Settings (Models), or use a shorter story prompt."})
-            elif trimmed:
-                yield _sse({"t": "note", "v": f"Local mode left out the {trimmed} oldest messages of this move's history so the prompt fits the model's window. Raising the context size or summarizing sooner keeps more."})
+            if use.get("truncated"):
+                yield _sse({"t": "note", "v": "The model's window filled up completely, so it may not have read the whole request. Raise Context size (⚙ Settings → Story & narration), or use a shorter story prompt."})
+            elif fit["dropped"]:
+                yield _sse({"t": "note", "v": f"To fit this model's window ({fit['window']:,} tokens), the {fit['dropped']} oldest messages of the recent history were left out of this move. What is in the memory summary is still sent. A bigger Context size (⚙ Settings → Story & narration) keeps more."})
             narration, upd = prompting.split_state(prompting.expand_tags(full))
             _track_outfits(story, narration)         # the narrator's picture tags say what a character now wears
             narration, hidden_patch = tracker.split_hidden(story, narration)         # the narrator's own notes for its narrator-only trackers
@@ -7350,7 +7632,7 @@ async def turn(sid: str, body: TurnIn):
             if scene and not prompting.scene_due(story):
                 scene = ""                       # too soon after the last scene picture (🖼 Art → Style & options → Scene pictures → turns between)
             if not narration:
-                hint = " It spent its whole reply budget thinking: raise Max reply tokens or turn Claude thinking off in Settings." if use.get("thinking") else ""
+                hint = " It spent its whole reply budget thinking: raise Longest reply or turn Claude thinking off in Settings." if use.get("thinking") else ""
                 raise providers.ProviderError("The model returned an empty reply." + hint)
             untidied, tidy_notes = narration, []
             if story.get("format_fix", True):
@@ -7715,6 +7997,26 @@ def _pack_sidebar(meta: dict) -> dict | None:
     return sb
 
 
+def _pack_leveling(meta: dict, s: dict, notes: list[str]) -> bool:
+    """A package's optional XP and level scaling ("leveling"), put on the story's XP tracker. Without it nothing changes. True if it was applied."""
+    if meta.get("leveling") is None:
+        return False
+    leveling = tracker.clean_leveling(meta["leveling"])
+    if not leveling:
+        notes.append("The package's XP and level scaling could not be read, so it was left out (see the package guide for the format).")
+        return False
+    sb = store.STORY_DEFAULTS["sidebar"] | (s.get("sidebar") or {})
+    if sb.get("mode") == "ai" and sb.get("schema"):
+        notes.append("The package's XP and level scaling was left out: its side panel is set to fields chosen by the AI. It needs the author's own trackers.")
+        return False
+    custom = tracker.apply_leveling(sb.get("custom") or [], leveling)
+    if custom is None:
+        notes.append("The package's XP and level scaling was left out: there is no room for its XP and Level trackers.")
+        return False
+    s["sidebar"] = sb | {"custom": custom}
+    return True
+
+
 @app.post("/api/stories/import-pack")
 async def import_pack(request: Request):
     """Body is the raw .zip made by 'Share pack'. Creates a new story from it."""
@@ -7746,9 +8048,14 @@ async def import_pack(request: Request):
         if save_file(im["file"], store.PORTRAITS / sid / "intro" / fname):
             s.setdefault("intro_images", []).append({"name": im["name"], "url": f"/portraits/{sid}/intro/{fname}"})
     _pack_places(meta, s, save_file)
-    if (sb := _pack_sidebar(meta)):
+    sb = _pack_sidebar(meta)
+    if sb:
         s["sidebar"] = sb
+    leveled = _pack_leveling(meta, s, notes)
+    if sb or leveled:
         tracker.seed_starts(s)
+    if leveled:
+        tracker.derive_levels(s)          # the starting Level matches the starting XP
     s["commands"] = _clean_commands(meta.get("commands"))
     if isinstance(meta.get("clock"), dict):       # the author's world clock setting (a story whose narrator keeps the time itself ships it off)
         c = meta["clock"]
@@ -7820,6 +8127,10 @@ async def update_from_pack(sid: str, request: Request, parts: str = "text,tracke
         s["sidebar"] = {**(s.get("sidebar") or {}), **sb}
         tracker.seed_starts(s)                         # starting values for trackers the game did not have
         changed.append(f"{len(sb['custom'])} trackers")
+    if "trackers" in want and _pack_leveling(meta, s, notes):      # a package without "leveling" leaves the game's own scale alone
+        tracker.seed_starts(s)
+        tracker.derive_levels(s)
+        changed.append("XP and level scaling")
     if "art" in want and isinstance(meta.get("art"), dict):
         s["art"] = {**(s.get("art") or {}), **meta["art"]}
         changed.append("art settings")
@@ -8006,6 +8317,7 @@ def use_library_candidate(aid: str, body: LibUseIn | None = None):
 
 class SelectAvatarIn(BaseModel):
     id: str
+    sheet: dict[str, str] | None = None     # the sheet as checked in the new-story set-up (story clues, edits): for this story's copy only; None = the library's own
 
 
 @app.post("/api/stories/{sid}/avatar/select")
@@ -8018,8 +8330,8 @@ def select_story_avatar(sid: str, body: SelectAvatarIn):
         shutil.rmtree(store.PORTRAITS / sid / "chars" / c["slug"], ignore_errors=True)
     for old in (store.PORTRAITS / sid).glob("avatar.*"):
         old.unlink()
-    s["avatar"], s["avatar_id"] = dict(a["sheet"]), a["id"]
-    s["player_name"] = a["sheet"].get("name", "")
+    s["avatar"], s["avatar_id"] = dict(a["sheet"]) if body.sheet is None else _clean_sheet(body.sheet), a["id"]
+    s["player_name"] = s["avatar"].get("name", "")
     s["avatar_image"] = ""
     img = next(iter(_avatar_folder(a["id"]).glob("avatar.*")), None)
     if img:
@@ -8350,9 +8662,67 @@ def species_from_library(sid: str, body: SpeciesFromLibIn):
     return s
 
 
+def _lib_view(e: dict) -> dict:
+    """A library entry as the page needs it: the original imported card stays on the computer (it can be large), only noted as there."""
+    return {**{k: v for k, v in e.items() if k not in ("card", "card_import")}, **({"has_card": True} if e.get("card") else {})}
+
+
 @app.get("/api/cast-library")
 def list_cast_library():
-    return _lib()
+    return [_lib_view(e) for e in _lib()]
+
+
+# ---------------- character cards in the common format (see app/charcards.py) ----------------
+@app.post("/api/cast-library/import-card")
+async def import_character_card(request: Request):
+    """A SillyTavern / Chub style card (PNG or JSON) becomes a library character, to be checked and then added to any story."""
+    if int(request.headers.get("content-length") or 0) > charcards.MAX_FILE:
+        raise HTTPException(413, "That file is over 20 MB, too big for a character card.")
+    try:
+        card, picture = charcards.read(await request.body())
+    except charcards.CardError as e:
+        raise HTTPException(400, str(e))
+    fields = charcards.to_character(card)
+    e = {"id": uuid.uuid4().hex[:10], "image": "", "created": time.time()}
+    _lib_apply(e, LibCharIn(**fields))
+    e["card"], e["card_import"] = card, {k: e.get(k, "") for k in ("name", "appearance", "face", "personality", "bio")}
+    store._write(CAST_LIB, _lib() + [e])
+    if picture:
+        e = _set_lib_image(e["id"], picture, "png")
+    return {"entry": _lib_view(e), "notes": charcards.notes(card, fields, bool(picture))}
+
+
+def _card_download(ch: dict, picture: Path | None, fmt: str) -> Response:
+    v2, v3 = charcards.build(ch, ch.get("card"), ch.get("card_import"))
+    stem = re.sub(r"[^A-Za-z0-9 _-]+", "", str(ch.get("name") or "")).strip()[:60] or "character"
+    if fmt == "json":
+        data, media = json.dumps(v3 or v2, ensure_ascii=False, indent=2).encode("utf-8"), "application/json"
+    elif fmt == "png":
+        if not (picture and picture.exists()):
+            raise HTTPException(400, "A PNG card is a picture with the character inside it, and this character has no picture yet. Add one, or export as JSON.")
+        try:
+            data, media = charcards.to_png(picture.read_bytes(), v2, v3), "image/png"
+        except charcards.CardError as e:
+            raise HTTPException(400, str(e))
+    else:
+        raise HTTPException(400, "Export as png or json.")
+    return Response(data, media_type=media, headers={"Content-Disposition": f'attachment; filename="{stem}.card.{fmt}"'})
+
+
+@app.get("/api/cast-library/{lid}/card")
+def export_library_card(lid: str, format: str = "png"):
+    e = _lib_entry(lid)
+    return _card_download(e, _portrait_file(e["image"].split("?")[0]) if e.get("image") else None, format)
+
+
+@app.get("/api/stories/{sid}/cast/{slug}/card")
+def export_story_card(sid: str, slug: str, format: str = "png"):
+    """A story character as a card: name, looks, face, personality and bio, with their normal picture. Their key events, forms of address,
+    sheet and anything else from play stay out."""
+    ch = _char(_story(sid), slug)
+    ms = ch.get("moods") or {}
+    url = next((ms[m] for m in ("normal 1", "default", "normal") if ms.get(m)), "")
+    return _card_download(ch, _portrait_file(url) if url else None, format)
 
 
 @app.post("/api/cast-library")
@@ -8360,7 +8730,7 @@ def create_cast_library(body: LibCharIn):
     e = {"id": uuid.uuid4().hex[:10], "image": "", "created": time.time()}
     _lib_apply(e, body)
     store._write(CAST_LIB, _lib() + [e])
-    return e
+    return _lib_view(e)
 
 
 @app.put("/api/cast-library/{lid}")
@@ -8371,7 +8741,7 @@ def update_cast_library(lid: str, body: LibCharIn):
         raise HTTPException(404, "That character is not in the library")
     _lib_apply(e, body)
     store._write(CAST_LIB, items)
-    return e
+    return _lib_view(e)
 
 
 @app.delete("/api/cast-library/{lid}")
@@ -8533,9 +8903,13 @@ def add_library_character(sid: str, body: FromLibIn):
     while any(c["name"].lower() == name.lower() for c in s["cast"]):
         name, n = f"{e['name']} {n}", n + 1
     ch = _ensure_char(s, name, e.get("appearance", ""))
-    for k in ("face", "personality", "bio", "species", "maker", "face_lora", "face_trigger"):
+    for k in ("face", "personality", "bio", "species", "maker", "face_lora", "face_trigger", "card", "card_import"):
         if e.get(k):
             ch[k] = e[k]
+    if e.get("card"):
+        ch["author"] = True          # a card's description is the character: without this the narrator would never be told it (can be unticked on their Bio tab)
+        if ch.get("name") != e["name"] and ch.get("card_import"):
+            ch["card_import"] = {**ch["card_import"], "name": ch["name"]}      # numbered because the name was taken
     ch.setdefault("tags", ""); ch.setdefault("tags_adult", ""); ch.setdefault("ext_refs", [])
     f = _portrait_file(e.get("image", "").split("?")[0]) if e.get("image") else None
     if f:
@@ -8561,6 +8935,7 @@ def save_character_to_library(sid: str, slug: str):
     ch = _char(s, slug)
     e = {"id": uuid.uuid4().hex[:10], "image": "", "created": time.time()}
     _lib_apply(e, LibCharIn(**{k: str(ch.get(k) or "") for k in LIB_FIELDS}))
+    e.update({k: ch[k] for k in ("card", "card_import") if ch.get(k)})
     store._write(CAST_LIB, _lib() + [e])
     ms = ch.get("moods") or {}
     url = next((ms[m] for m in ("normal 1", "default", "normal") if ms.get(m)), "") or next(iter(ms.values()), "")
@@ -8578,7 +8953,7 @@ def save_character_to_library(sid: str, slug: str):
             shutil.copyfile(src, _lib_folder(e["id"]) / f"sheet{src.suffix}")
             e["sheet"]["image"] = f"/portraits/_library/{e['id']}/sheet{src.suffix}?v={int(time.time())}"
         store._write(CAST_LIB, items)
-    return e
+    return _lib_view(e)
 
 
 # ---------------- prompt tester & model comparison ----------------
@@ -8609,7 +8984,10 @@ async def prompt_test(body: PromptTestIn):
     usage.set_ctx(None, "prompt test")
     s["turns"].append({"role": "user", "text": body.move})
     system, messages = prompting.build(s).request()
-    raw = await providers.complete(prov, model, system, messages, temperature=cfg["temperature"], max_tokens=cfg["max_tokens"], num_ctx=cfg["num_ctx"], **_extras(cfg))
+    fit = _fit_ollama(prov, system, messages, cfg, s)
+    if fit["error"]:
+        raise HTTPException(400, fit["error"])
+    raw = await providers.complete(prov, model, system, messages, temperature=cfg["temperature"], max_tokens=fit["max_tokens"], num_ctx=cfg["num_ctx"], **_extras(cfg))
     narration, _ = prompting.split_state(prompting.expand_tags(raw))
     narration, _ = prompting.split_scene(narration)
     cprov, cmodel = _role(cfg, None, "recaps", "prompt test")
@@ -8621,6 +8999,7 @@ async def prompt_test(body: PromptTestIn):
 
 class CompareIn(BaseModel):
     text: str
+    frame: str = ""
     a: dict
     b: dict
 
@@ -8654,7 +9033,10 @@ async def style_preview(sid: str, body: StylePreviewIn):
            "so the player can hear how it sounds. Do not move the plot on much. Leave out any status block, state data, scene frames, portrait or place tags.")
     probe = {**s, "style": style, "turns": turns + [{"role": "user", "text": ask}]}
     system, messages = prompting.build(probe).request()
-    raw = await providers.complete(prov, model, system, messages, temperature=cfg["temperature"], max_tokens=600, num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
+    fit = _fit_ollama(prov, system, messages, cfg, s)
+    if fit["error"]:
+        raise HTTPException(400, fit["error"])
+    raw = await providers.complete(prov, model, system, messages, temperature=cfg["temperature"], max_tokens=min(600, fit["max_tokens"]), num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
     text, _ = prompting.split_state(prompting.expand_tags(raw))
     text, _ = prompting.split_scene(text)
     return {"text": text.strip(), "model": f"{prov['id']}/{model}", "used": style}
@@ -8667,7 +9049,8 @@ async def compare_models(sid: str, body: CompareIn):
     text = body.text.strip()
     if not text:
         raise HTTPException(400, "Type the move to compare first.")
-    probe = {**s, "turns": s["turns"] + [{"role": "user", "text": text}]}
+    frame = _frame(body.frame)
+    probe = {**s, "turns": s["turns"] + [{"role": "user", "text": text, **({"frame": frame} if frame else {})}]}
     system, messages = prompting.build(probe).request()
     for spec in (body.a, body.b):
         blocked = _budget_block(cfg, _pick(cfg, spec.get("provider"), spec.get("model"))[0])
@@ -8678,8 +9061,12 @@ async def compare_models(sid: str, body: CompareIn):
         prov, model = _pick(cfg, spec.get("provider"), spec.get("model"))
         usage.set_ctx(sid, "model comparison")
         t0, use, raw = time.time(), {}, ""
+        mine = [dict(m) for m in messages]
+        fit = _fit_ollama(prov, system, mine, cfg, s)
+        if fit["error"]:
+            return {"provider": prov["id"], "model": model, "error": fit["error"]}
         try:
-            async for chunk in providers.stream_chat(prov, model, system, messages, temperature=cfg["temperature"], max_tokens=cfg["max_tokens"], num_ctx=cfg["num_ctx"], **_extras(cfg)):
+            async for chunk in providers.stream_chat(prov, model, system, mine, temperature=cfg["temperature"], max_tokens=fit["max_tokens"], num_ctx=cfg["num_ctx"], **_extras(cfg)):
                 if isinstance(chunk, providers.Usage):
                     use = dict(chunk)
                 else:
@@ -8697,6 +9084,7 @@ async def compare_models(sid: str, body: CompareIn):
 
 class CompareApplyIn(BaseModel):
     text: str
+    frame: str = ""
     raw: str
     provider: str
     model: str
@@ -8714,7 +9102,8 @@ async def compare_apply(sid: str, body: CompareApplyIn):
     if not narration:
         raise HTTPException(400, "That reply is empty.")
     now = time.time()
-    story["turns"].append({"role": "user", "text": body.text.strip(), "ts": now})
+    frame = _frame(body.frame)
+    story["turns"].append({"role": "user", "text": body.text.strip(), "ts": now, **({"frame": frame} if frame else {})})
     story["turns"].append({"role": "assistant", "text": narration, "ts": now, "model": f"{body.provider}/{body.model}", "before": before, **({"scene": scene} if scene else {})})
     prompting.apply_state(story, upd)
     got_panel = tracker.update_from_reply(story, narration, len(story["turns"]) // 2)
@@ -8962,7 +9351,7 @@ async def scan_inventory(sid: str):
     from . import inventory
     s, cfg = _story(sid), store.load_config()
     labels = {"user": "PLAYER", "assistant": "NARRATOR"}
-    recent = "\n\n".join(f"{labels.get(tn['role'], tn['role'])}: {prompting.split_scene(tn['text'])[0][-2500:]}" for tn in (s.get("turns") or [])[-8:])
+    recent = "\n\n".join(f"{labels.get(tn['role'], tn['role'])}: {prompting.split_scene(prompting.move_text(tn))[0][-2500:]}" for tn in (s.get("turns") or [])[-8:])
     known = "; ".join(inventory.line(it) for it in inventory.get(s)["items"])
     material = "\n\n".join(x for x in (
         "PLAYER CHARACTER SHEET:\n" + "\n".join(f"{k}: {v}" for k, v in (s.get("avatar") or {}).items() if v)[:1500] if s.get("avatar") else "",
@@ -9042,7 +9431,7 @@ async def make_recap(sid: str, force: bool = False):
     if rc.get("text") and rc.get("turns") == len(turns) and not force:
         return {"recap": rc["text"], "cached": True}
     labels = {"user": "PLAYER", "assistant": "NARRATOR"}
-    recent = "\n\n".join(f"{labels.get(tn['role'], tn['role'])}: {prompting.split_scene(prompting.split_state(tn['text'])[0])[0][-1800:]}" for tn in turns[-6:])
+    recent = "\n\n".join(f"{labels.get(tn['role'], tn['role'])}: {prompting.split_scene(prompting.split_state(prompting.move_text(tn))[0])[0][-1800:]}" for tn in turns[-6:])
     material = (("STORY MEMORY:\n" + (s.get("summary") or "")[-6000:] + "\n\n") if s.get("summary") else "") + "THE LAST MOVES:\n" + recent
     prov, model = _role(cfg, s, "recaps", "previously recap")
     usage.set_ctx(sid, "previously recap")
@@ -9134,7 +9523,7 @@ def branch_story(sid: str, body: BranchIn):
     elif body.upto > 0 and new["turns"][-1].get("before") is not None:
         pass   # state stays as the last kept reply left it
     store.save_story(new)
-    return {"story": new, "text": t["text"]}
+    return {"story": new, "text": t["text"], "frame": t.get("frame", "")}
 
 
 # ---------------- memory editor, pinned facts, backups ----------------
@@ -9208,7 +9597,7 @@ def _digest_jobs(s: dict, redo: bool = False) -> list[tuple[str, str]]:
     for i, t in enumerate(s["turns"]):
         if t["role"] != "assistant" or (t.get("digest") and not redo):
             continue
-        move = s["turns"][i - 1]["text"] if i >= 1 and s["turns"][i - 1]["role"] == "user" else ""
+        move = prompting.move_text(s["turns"][i - 1]) if i >= 1 and s["turns"][i - 1]["role"] == "user" else ""
         out.append((str(i), f"Player's move: {move[:600]}\n\nNarrator's reply:\n{_clean_for_scene(t['text'])[:12000]}"))
     return out
 
@@ -9371,7 +9760,7 @@ async def quit_app(request: Request, restart: int = 0):
     freed = None
     if cfg.get("rt_text") or cfg.get("rt_comfy"):
         try:
-            freed = await localrt.free_all()
+            freed = await localrt.free_all(force=True)      # the player is closing the app
         except Exception:
             freed = None
     if restart:     # a detached helper waits for this process to end, then starts the app again with the same settings (data folder, PIN, port)
@@ -9395,16 +9784,18 @@ async def quit_app(request: Request, restart: int = 0):
 @app.get("/api/backup/status")
 def backup_status():
     cfg = store.load_config()
-    return {"dir": str(backup.backup_dir(cfg)), "auto_days": cfg.get("backup_auto_days", 0), "keep": cfg.get("backup_keep", 5), "backups": backup.list_backups(cfg)}
+    return {"dir": str(backup.backup_dir(cfg)), "auto_days": cfg.get("backup_auto_days", 0), "keep": cfg.get("backup_keep", 5), "backups": backup.list_backups(cfg),
+            "folder_bytes": backup.folder_bytes(cfg)}
 
 
 @app.post("/api/backup/now")
 async def backup_now(request: Request, keys: bool = False):
     """Save a backup into the backup folder (see Settings -> Backup)."""
     _local_only(request)
-    cfg = store.load_config()
-    dest = backup.backup_dir(cfg) / f"storyteller-backup-{backup.stamp()}.zip"
-    return await asyncio.to_thread(backup.make_zip, dest, keys)
+    try:
+        return await asyncio.to_thread(backup.make_snapshot, store.load_config(), keys)
+    except OSError as e:
+        raise HTTPException(400, f"Could not save the backup ({e.strerror or e}). Check the backup folder and the free disk space.")
 
 
 @app.get("/api/backup/download")
@@ -9416,27 +9807,68 @@ async def backup_download(request: Request, keys: bool = False):
     return FileResponse(info["path"], media_type="application/zip", filename=tmp.name, background=BackgroundTask(lambda: tmp.unlink(missing_ok=True)))
 
 
+async def _restore_from(path: Path) -> dict:
+    try:
+        return await asyncio.to_thread(backup.restore_with_safety, path, store.load_config())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception:
+        raise HTTPException(400, "Could not restore that backup. Check the backup folder and the free disk space.")
+
+
 @app.post("/api/backup/restore")
 async def backup_restore(request: Request):
     """Body is a backup .zip. A safety copy of the current data is saved first; files with the same names are replaced; saved API keys are kept."""
     _local_only(request)
-    cfg = store.load_config()
     up = store.DATA / "backups" / "tmp" / f"upload-{backup.stamp()}.zip"
     up.parent.mkdir(parents=True, exist_ok=True)
-    with open(up, "wb") as f:
-        async for chunk in request.stream():
-            f.write(chunk)
     try:
-        safety = backup.backup_dir(cfg) / f"storyteller-backup-{backup.stamp()}-before-restore.zip"
-        await asyncio.to_thread(backup.make_zip, safety, False)
-        counts = await asyncio.to_thread(backup.restore, up, cfg)
-    except (ValueError, OSError) as e:
-        raise HTTPException(400, str(e) if isinstance(e, ValueError) else "Could not read that file as a backup.")
-    except Exception:
-        raise HTTPException(400, "Could not read that file as a backup.")
+        with open(up, "wb") as f:
+            async for chunk in request.stream():
+                f.write(chunk)
+        if not zipfile.is_zipfile(up):
+            raise HTTPException(400, "Could not read that file as a backup.")
+        return await _restore_from(up)
     finally:
         up.unlink(missing_ok=True)
-    return {**counts, "safety_copy": str(safety)}
+
+
+def _saved_backup(name: str) -> Path:
+    try:
+        return backup.saved_path(store.load_config(), name)
+    except KeyError:
+        raise HTTPException(404, "That backup is no longer in the backup folder.")
+
+
+@app.post("/api/backup/saved/{name}/restore")
+async def backup_restore_saved(name: str, request: Request):
+    """Restore one of the backups listed from the backup folder."""
+    _local_only(request)
+    return await _restore_from(_saved_backup(name))
+
+
+@app.get("/api/backup/saved/{name}/check")
+def backup_check_saved(name: str, request: Request):
+    """Is this saved backup complete? (Asked before a download starts, so a problem is shown as a message, not saved as a file.)"""
+    _local_only(request)
+    return {"problem": backup.quick_check(_saved_backup(name))}
+
+
+@app.get("/api/backup/saved/{name}/download")
+async def backup_download_saved(name: str, request: Request):
+    """One of the backups in the folder as a complete .zip."""
+    _local_only(request)
+    path = _saved_backup(name)
+    if path.suffix == ".zip":
+        return FileResponse(path, media_type="application/zip", filename=path.name)
+    tmp = store.DATA / "backups" / "tmp" / f"{path.stem}-{uuid.uuid4().hex[:6]}.zip"
+    try:
+        await asyncio.to_thread(backup.export_zip, path, tmp)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except OSError:
+        raise HTTPException(400, "Could not make the .zip. Check the free disk space.")
+    return FileResponse(tmp, media_type="application/zip", filename=f"{path.stem}.zip", background=BackgroundTask(lambda: tmp.unlink(missing_ok=True)))
 
 
 class TargetEndingIn(BaseModel):
@@ -10112,7 +10544,9 @@ async def _draw_now(sid: str, key: str) -> None:
                 prompt, negative = "\n\n".join(x for x in lines if x), art.get("negative", "")
             if prov.get("nsfw_maker") or prov.get("_explicit_main"):
                 prompt, negative = _add_nsfw_words(prompt, negative, prov, _nsfw_words(cfg, prov, s), s.get("art"))
-            data, ext = await images.generate(prov, prompt, negative, "portrait", refs)
+            doing = f"{now.get('doing', '')} {wearing}"
+            face_ref = _one_person_face_ref(s, cfg, prov, ch, prompt, bool(adult_now or body_refs), f"{scene} {wearing}", doing)
+            data, ext = await images.generate({**prov, "_face_ref": face_ref} if face_ref else prov, prompt, negative, "portrait", refs)
             folder = store.PORTRAITS / sid / "now"
             folder.mkdir(parents=True, exist_ok=True)
             name = f"now-{int(time.time() * 1000)}.{ext}"
@@ -10123,7 +10557,7 @@ async def _draw_now(sid: str, key: str) -> None:
                 if f.name != name and f"/{f.name}" not in json.dumps(n):
                     f.unlink(missing_ok=True)
             if _now_key(n) == key:
-                n.update({"image": f"/portraits/{sid}/now/{name}", "image_key": key, "image_adult": bool(adult_now)})
+                n.update({"image": f"/portraits/{sid}/now/{name}", "image_key": key, "image_adult": bool(adult_now), "image_face_ref": bool(face_ref and face_ref["used"])})
             n.pop("drawing", None)
             s["now"] = n
             store.save_story(s)
@@ -10334,6 +10768,63 @@ def restore_from_picture_bin(sid: str, body: BinIn):
     return {"restored": done, "failed": failed, "slugs": slugs, "story": _story(sid)}
 
 
+class PicCompareIn(BaseModel):
+    field: str                 # "moods" (a usual picture) | "outfit_pics" | "place_pics"
+    key: str = ""
+    mood: str
+    old: str
+    new: str
+    item: str = ""             # outfit and place pictures: the old one's picture-bin item
+    keep: str                  # "old" | "both"   ("new" is how things already are, so it needs no call)
+
+
+@app.post("/api/stories/{sid}/cast/{slug}/compare")
+def compare_choice(sid: str, slug: str, body: PicCompareIn):
+    """After a picture replaced another, the player looked at both. old: the old one is back and the new one goes to the picture bin.
+    both: the old one gets its name back and the new one is kept under the next free number ("smile 2")."""
+    if body.keep not in ("old", "both") or body.field not in ("moods", "outfit_pics", "place_pics"):
+        raise HTTPException(400, "Unknown choice.")
+    s = _story(sid)
+    ch = _char(s, slug)
+    changed = HTTPException(409, "These pictures have changed since they were drawn, so nothing was done. You can still sort them out in the gallery or the picture bin.")
+    pics = (ch.get("moods") or {}) if body.field == "moods" else ((ch.get(body.field) or {}).get(body.key) or {})
+    if pics.get(body.mood) != body.new:
+        raise changed
+    new_name = ""
+    if body.field == "moods":
+        earlier = (ch.get("alts") or {}).get(body.mood) or []
+        old_file = _portrait_file(body.old.split("?")[0])
+        if body.old not in earlier or not (old_file and old_file.is_file()):
+            raise changed
+        where = picturebin.slots(ch)
+        earlier.remove(body.old)
+        pics[body.mood] = body.old
+        if body.keep == "both":
+            new_name = _next_free_name(ch, body.mood)
+            ch["moods"][new_name] = body.new
+        else:
+            picturebin.put(sid, ch, body.new, {**(where.get(body.new) or {}), "field": "alts", "key": "", "mood": body.mood, "index": 0})   # restored later, it comes back as an earlier version
+        if not (ch.get("alts") or {}).get(body.mood):
+            ch.get("alts", {}).pop(body.mood, None)
+    else:
+        item = next((m for m in picturebin.items(sid) if m["id"] == body.item), None)
+        if not item or item.get("slug") != slug or item.get("url") != body.old or not (picturebin.root() / sid / item["id"] / item["picture"]).is_file():
+            raise changed
+        where = picturebin.slots(ch)
+        pics.pop(body.mood)
+        if body.keep == "both":
+            new_name = _next_free_name({"moods": {**pics, body.mood: body.new}}, body.mood)
+            pics[new_name] = body.new
+        else:
+            picturebin.put(sid, ch, body.new, where.get(body.new))
+        try:
+            picturebin.restore(s, item["id"], {_place_key(x["name"]) for x in s.get("places", [])}, _place_key)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+    store.save_story(s)
+    return {"story": _story(sid), "new_name": new_name}
+
+
 @app.post("/api/stories/{sid}/picture-bin/delete")
 def delete_from_picture_bin(sid: str, body: BinIn):
     """Delete items from the bin for good."""
@@ -10371,11 +10862,13 @@ async def _rule_check(sid: str, idx: int, ts: float | None) -> None:
         s, cfg = _story(sid), store.load_config()
         if idx >= len(s["turns"]) or s["turns"][idx]["role"] != "assistant" or s["turns"][idx].get("ts") != ts:
             return
-        move = s["turns"][idx - 1]["text"] if idx >= 1 and s["turns"][idx - 1]["role"] == "user" else ""
+        move = prompting.move_text(s["turns"][idx - 1]) if idx >= 1 and s["turns"][idx - 1]["role"] == "user" else ""
         prev = next((t["text"] for t in reversed(s["turns"][:idx - 1]) if t["role"] == "assistant"), "")
         prov, model = _role(cfg, s, "small", "rule check")
         user = (f"STORY RULES (the story prompt):\n{s.get('base_prompt', '')[:40000]}\n\nPREVIOUS REPLY (end, for the earlier values):\n{prev[-1500:]}\n\n"
                 f"PLAYER'S MOVE:\n{move[:1500]}\n\nREPLY TO CHECK:\n{s['turns'][idx]['text'][:14000]}")
+        if s.get("check_ok"):
+            user += "\n\nTHE PLAYER HAS SAID THESE ARE FINE IN THIS STORY (do not report them, or the same thing worded differently):\n" + "\n".join(f"- {x.get('text', '')}" for x in s["check_ok"][-30:])
         out = await providers.complete(prov, model, RULE_CHECK_SYSTEM, [{"role": "user", "content": user}], temperature=0.1, max_tokens=300,
                                        num_ctx=cfg["num_ctx"], **_extras(cfg))
         j = _json_in(out)
@@ -10383,6 +10876,7 @@ async def _rule_check(sid: str, idx: int, ts: float | None) -> None:
         s = _story(sid)        # freshest copy
         if idx < len(s["turns"]) and s["turns"][idx].get("ts") == ts:
             code = (s["turns"][idx].get("check") or {}).get("code_issues", [])
+            issues = [i for i in issues if not rules.is_ok(s, i)]
             s["turns"][idx]["check"] = {"issues": (code + [i for i in issues if i not in code])[:6], "code_issues": code, "ts": time.time()}
             store.save_story(s)
     except Exception:
@@ -10401,6 +10895,50 @@ async def get_rule_check(sid: str, i: int, wait: bool = False):
     return {"issues": (t.get("check") or {}).get("issues")}
 
 
+class CheckOkIn(BaseModel):
+    text: str
+
+
+MAX_CHECK_OK = 100
+
+
+@app.post("/api/stories/{sid}/checks/ok")
+def mark_check_ok(sid: str, body: CheckOkIn):
+    """"This is fine": this story stops showing that warning. It is taken off the replies that show it, and noted so that undoing can put it back."""
+    text = " ".join(body.text.split())[:300]
+    if not text:
+        raise HTTPException(400, "There is no warning to remember.")
+    s = _story(sid)
+    key = rules.ok_key(text)
+    entry = next((x for x in s.get("check_ok") or [] if x.get("key") == key), None) or {"key": key, "text": text, "ts": time.time(), "from": []}
+    for t in s["turns"]:
+        ck = t.get("check") or {}
+        for kind in ("issues", "code_issues"):
+            gone = [i for i in ck.get(kind) or [] if rules.ok_key(i) == key]
+            if gone:
+                ck[kind] = [i for i in ck[kind] if i not in gone]
+                entry["from"] = (entry.get("from") or [])[-20:] + [{"ts": t.get("ts"), "list": kind, "text": i} for i in gone]
+    s["check_ok"] = ([x for x in s.get("check_ok") or [] if x.get("key") != key] + [entry])[-MAX_CHECK_OK:]
+    store.save_story(s)
+    return s
+
+
+@app.delete("/api/stories/{sid}/checks/ok")
+def unmark_check_ok(sid: str, key: str):
+    """Warn about it again: forgets the choice and puts the warning back on the replies it was taken off."""
+    s = _story(sid)
+    entry = next((x for x in s.get("check_ok") or [] if x.get("key") == key), None)
+    if not entry:
+        return s
+    for was in entry.get("from") or []:
+        t = next((t for t in s["turns"] if t.get("ts") == was.get("ts") and t.get("check") is not None), None)
+        if t and was["text"] not in (t["check"].get(was["list"]) or []):
+            t["check"].setdefault(was["list"], []).append(was["text"])
+    s["check_ok"] = [x for x in s["check_ok"] if x.get("key") != key]
+    store.save_story(s)
+    return s
+
+
 def _maybe_track_with_ai(story: dict, idx: int, got_panel: bool) -> None:
     """The AI fills the side panel in the background when the player chose 'AI decides', or chose fields but the reply has no status panel."""
     mode = tracker.effective_mode(story.get("sidebar") or {})
@@ -10415,7 +10953,7 @@ async def _repair_values(prov, model, cfg, s: dict, bad: list) -> dict:
                       + (f", one of {'/'.join(fields[fid]['options'])}" if fields[fid].get("options") else "")
                       + (f", {fields[fid].get('min', 0)} to {fields[fid].get('max', 100)}" if fields[fid]["kind"] == "slider" else "")
                       + ")" + (f" for {n}" if n else "") + f": got {json.dumps(v, ensure_ascii=False)}" for i, (fid, n, v) in enumerate(bad, 1))
-    recent = "\n\n".join(_for_tracker(t["text"], 3500) for t in s["turns"][-2:])
+    recent = "\n\n".join(_for_tracker(prompting.move_text(t), 3500) for t in s["turns"][-2:])
     out = await providers.complete(prov, model, tracker.REPAIR_SYSTEM, [{"role": "user", "content": f"ITEMS:\n{items}\n\nLATEST STORY TEXT:\n{recent}"}],
                                    temperature=0.0, max_tokens=400, num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
     fixes, patch = _json_in(out), {"scene": {}, "me": {}, "chars": {}}
@@ -10454,7 +10992,7 @@ async def _track_with_ai(sid: str, idx: int, custom_only: bool = False) -> None:
                 s = _story(sid)
             except Exception as e:
                 bugreport.note("tracker", f"first fill: {e}", story=sid, error=e.__class__.__name__)
-        move = s["turns"][idx - 1]["text"] if idx >= 1 and s["turns"][idx - 1]["role"] == "user" else ""
+        move = prompting.move_text(s["turns"][idx - 1]) if idx >= 1 and s["turns"][idx - 1]["role"] == "user" else ""
         reply = _for_tracker(s["turns"][idx]["text"], 12000)
         free, fields = tracker.read_labeled(fields, reply)     # values the narrator already prints as "Label: value" need no AI call
         patch = {}
@@ -10754,7 +11292,7 @@ async def _build_cards_from_save(sid: str, prov, model, job: dict | None = None,
     s = store.load_story(sid)
     adult = bool(s.get("nsfw"))
     me = (prompting.player_name(s) or "").strip().lower()
-    recent = "\n\n".join(("PLAYER: " if t["role"] == "user" else "NARRATOR: ") + _for_tracker(t["text"], 1500) for t in (s.get("turns") or [])[-4:])
+    recent = "\n\n".join(("PLAYER: " if t["role"] == "user" else "NARRATOR: ") + _for_tracker(prompting.move_text(t), 1500) for t in (s.get("turns") or [])[-4:])
     have = ", ".join(c["name"] for c in s.get("cast") or [] if not c.get("player"))
     scan_failed = False
     people = []
@@ -10806,7 +11344,7 @@ async def _build_cards_from_save(sid: str, prov, model, job: dict | None = None,
             scan_failed = True
             bugreport.note("import", f"name scan: {e}", story=sid, error=e.__class__.__name__)
         people = people[:45]
-    res = {"added": 0, "filled": 0, "events": 0, "outfits": 0, "failed": [], "total": len(people), "scan_failed": scan_failed}
+    res = {"added": 0, "filled": 0, "events": 0, "outfits": 0, "failed": [], "total": len(people), "scan_failed": scan_failed, "slugs": []}
     if job is not None:
         job["total"], job["done"] = len(people), 0
     one = lambda v, n: " ".join(str(v or "").split())[:n]
@@ -10870,6 +11408,7 @@ async def _build_cards_from_save(sid: str, prov, model, job: dict | None = None,
                     res["events"] += 1
             del lst[:-MAX_EVENTS]
             store.save_story(s)
+            res["slugs"].append(ch["slug"])
         if job is not None:
             job["done"] = i + 1
     store.save_story(s)
@@ -10904,7 +11443,7 @@ _import_redo: dict[str, dict] = {}
 
 def _remember_redo(sid: str, **info) -> dict | None:
     """Store what is left to redo (the newest few imports only) and describe it for the screen."""
-    cur = _import_redo.setdefault(sid, {"parts": [], "total": 0, "cards": [], "text": "", "panel": "", "nsfw": False})
+    cur = _import_redo.setdefault(sid, {"parts": [], "total": 0, "cards": [], "text": "", "panel": "", "nsfw": False, "savepoint": ""})
     cur.update(info)
     while len(_import_redo) > 4:
         _import_redo.pop(next(iter(_import_redo)))
@@ -10914,11 +11453,12 @@ def _remember_redo(sid: str, **info) -> dict | None:
     return {"parts": [n for n, _t in cur["parts"]], "total": cur["total"], "cards": list(cur["cards"])}
 
 
-async def _cards_task(job: dict, sid: str, prov, model, full_text: str, panel: str) -> None:
+async def _cards_task(job: dict, sid: str, prov, model, full_text: str, panel: str, spid: str = "") -> None:
     try:
         usage.set_ctx(sid, "import cards")
         r = await _build_cards_from_save(sid, prov, model, job, full_text, panel)
-        job["result"] = {"message": _cards_note(r), "redo": _remember_redo(sid, cards=r["failed"], text=full_text, panel=panel), **r}
+        _refresh_save(spid, sid, r["slugs"])
+        job["result"] = {"message": _cards_note(r), "redo": _remember_redo(sid, cards=r["failed"], text=full_text, panel=panel, savepoint=spid), **r}
         job["status"] = "done"
     except HTTPException as e:
         job["status"], job["error"] = "error", str(e.detail)
@@ -11013,7 +11553,7 @@ async def _seed_tracker_from_import(s: dict, panel: str = "") -> None:
 
 async def _fill_fields(s: dict, cfg: dict, fields: list[dict], panel: str = "") -> None:
     prov, model = _role(cfg, s, "recaps", "side panel")
-    recent = "\n\n".join(("PLAYER: " if t["role"] == "user" else "NARRATOR: ") + _for_tracker(t["text"], 3500) for t in s["turns"][-6:])
+    recent = "\n\n".join(("PLAYER: " if t["role"] == "user" else "NARRATOR: ") + _for_tracker(prompting.move_text(t), 3500) for t in s["turns"][-6:])
     names = ", ".join(c["name"] for c in s.get("cast") or [] if c.get("name") and not c.get("player"))
     user = (f"TRACKED FIELDS:\n{tracker.field_lines(fields)}\n\n" + (f"CHARACTERS (give each their own values for the per-character fields): {names}\n\n" if names else "")
             + (f"STATUS PANEL AT THE END OF THE STORY (the player's own record: its values are the truth, use them exactly):\n{panel[:4000]}\n\n" if panel.strip() else "")
@@ -11094,7 +11634,7 @@ async def build_tracker(sid: str, fresh: bool = False):
     if tracker.effective_mode(s["sidebar"]) != "prompt" and not any(s["tracker"][k] for k in ("scene", "me", "chars")):
         fields = tracker.active_fields(s)
         prov, model = _role(cfg, s, "recaps", "side panel")
-        recent = "\n\n".join(("PLAYER: " if t["role"] == "user" else "NARRATOR: ") + _for_tracker(t["text"], 3500) for t in s["turns"][-6:])
+        recent = "\n\n".join(("PLAYER: " if t["role"] == "user" else "NARRATOR: ") + _for_tracker(prompting.move_text(t), 3500) for t in s["turns"][-6:])
         user = f"TRACKED FIELDS:\n{tracker.field_lines(fields)}\n\nSTORY SO FAR (summary):\n{s.get('summary', '')[-6000:]}\n\nRECENT TURNS:\n{recent}"
         out = await providers.complete(prov, model, tracker.BUILD_SYSTEM, [{"role": "user", "content": user}], temperature=0.1, max_tokens=1500,
                                        num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
@@ -11388,6 +11928,7 @@ class ImportTextIn(BaseModel):
     model: str | None = None
     build_cards: bool = False           # the AI helper builds character cards from the whole text
     nsfw: bool = False                  # adult content: the story's adult setting on, and the helper AI carries explicit events over uncensored
+    keep_save: bool = True              # keep a copy of the finished import, to fork new stories from it later without any AI work
 
 
 def _chunks(text: str, size: int = 14000) -> list[str]:
@@ -11481,8 +12022,10 @@ async def import_story_text(body: ImportTextIn):
     if (saved := _story_file_in(body.text)):          # this app's own story file: restore it whole (no summarizing, nothing guessed)
         job = _new_job("import", "", 0)
         s = _restore_story_file(saved)
-        job["status"], job["result"] = "done", {"story_id": s["id"], "warnings": ["This was one of the app's own story files, so the whole story was restored as it was (turns, memory, characters, lore)."
-                                                                                  + ("" if (store.PORTRAITS / s["id"]).exists() else " Its pictures were not kept, so they show as empty until redrawn.")],
+        kept_warnings: list = []
+        kept = _keep_save(s["id"], kept_warnings) if body.keep_save else ""
+        job["status"], job["result"] = "done", {"story_id": s["id"], "save_point": kept, "warnings": ["This was one of the app's own story files, so the whole story was restored as it was (turns, memory, characters, lore)."
+                                                                                  + ("" if (store.PORTRAITS / s["id"]).exists() else " Its pictures were not kept, so they show as empty until redrawn.")] + kept_warnings,
                                                   "summary_chars": len(s.get("summary") or ""), "prompt_written": False}
         return job
     prov, model = _pick(cfg, body.provider, body.model)
@@ -11544,20 +12087,22 @@ async def import_story_text(body: ImportTextIn):
         await _seed_tracker_from_import(res["story"], panel)
         rw = [w for w in res["warnings"] if not (synthetic_tail and w.startswith("Recent turns started with a narrator message"))]
         failed_cards: list[str] = []
+        spid = _keep_save(res["story"]["id"], notes) if body.keep_save else ""      # kept before the cards, so a stop or crash there loses nothing already paid for
         if body.build_cards:
             j["current"], j["done"], j["total"] = "Building character cards", 0, 1
             try:
                 cr = await _build_cards_from_save(res["story"]["id"], prov, model, j, text, panel)
                 failed_cards = cr["failed"]
                 notes.append(_cards_note(cr))
+                _refresh_save(spid, res["story"]["id"], cr["slugs"])
             except Exception as e:       # the story itself is fine: only the cards failed
                 notes.append(f"The character cards could not be built: {str(e)[:300] or e.__class__.__name__}")
-        redo = _remember_redo(res["story"]["id"], parts=refused, total=len(parts), cards=failed_cards, text=text if failed_cards else "", panel=panel, nsfw=body.nsfw)
+        redo = _remember_redo(res["story"]["id"], parts=refused, total=len(parts), cards=failed_cards, text=text if failed_cards else "", panel=panel, nsfw=body.nsfw, savepoint=spid)
         if refused:
             nums = ", ".join(str(n) for n, _t in refused)
             notes.insert(0, f"⚠ The AI helper declined to summarize part{'s' if len(refused) > 1 else ''} {nums} of {len(parts)}, so the story's memory is missing what happened there (everything else was summarized). "
                             "You can give " + ("those parts" if len(refused) > 1 else "that part") + " to another AI now.")
-        j["result"] = {"story_id": res["story"]["id"], "warnings": notes + warnings + rw, "summary_chars": len(summary), "prompt_written": derive, "redo": redo}
+        j["result"] = {"story_id": res["story"]["id"], "save_point": spid, "warnings": notes + warnings + rw, "summary_chars": len(summary), "prompt_written": derive, "redo": redo}
 
     async def run() -> None:
         try:
@@ -11611,14 +12156,17 @@ async def import_redo(sid: str, body: ImportRedoIn):
             st = _story(sid)
             st["summary"] = summary
             store.save_story(st)
+            _refresh_save(info.get("savepoint", ""), sid)     # kept right away, in case the cards below fail
             msgs.append(f"{len(info['parts']) - len(left)} summary part(s) added to the memory.")
-        cards_left = list(info["cards"])
+        cards_left, touched = list(info["cards"]), []
         if info["cards"]:
             j["current"] = "Building the missing cards"
             cr = await _build_cards_from_save(sid, prov, model, j, info["text"], info["panel"], only=info["cards"])
             cards_left = cr["failed"]
             msgs.append(_cards_note(cr))
             j["done"] += 1
+            touched = cr["slugs"]
+        _refresh_save(info.get("savepoint", ""), sid, touched)
         info["parts"], info["cards"] = left, cards_left
         if left:
             msgs.append(f"This AI also declined part{'s' if len(left) > 1 else ''} {', '.join(str(n) for n, _t in left)}" + (f" (it said: “{declined_out[:100]}”)" if declined_out else "") + ". You can try another AI.")
@@ -11636,6 +12184,119 @@ async def import_redo(sid: str, body: ImportRedoIn):
 
     asyncio.create_task(run())
     return job
+
+
+# ---------------- kept saves ("save points"): fork new stories from an imported save without any AI work (savepoints.py) ----------------
+class ForkIn(BaseModel):
+    title: str = ""
+
+
+def _savepoint_list() -> list[dict]:
+    out = []
+    for m in savepoints.items():
+        row = {**m, "source": "deleted", "source_title": ""}
+        try:
+            s = store.load_story(m["source_id"])
+            row.update(source="unplayed" if savepoints.unplayed(s) else "played", source_title=s.get("title", ""))
+        except (KeyError, OSError, ValueError):
+            pass
+        out.append(row)
+    return out
+
+
+def _savepoint(spid: str) -> tuple[dict, dict]:
+    try:
+        return savepoints.load(spid)
+    except (KeyError, OSError, ValueError):
+        raise HTTPException(404, "That kept save is not there any more.")
+
+
+def _clean_backup(sid: str) -> tuple[dict, float] | None:
+    """The newest automatic backup of a story that was taken before its first move was played: (story, when)."""
+    for f in sorted((store.AUTO / sid).glob("*.json"), reverse=True) if (store.AUTO / sid).is_dir() else []:
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+            if savepoints.unplayed(d):
+                return d, f.stat().st_mtime
+        except (OSError, ValueError, AttributeError):
+            continue
+    return None
+
+
+def _was_imported(s: dict) -> bool:
+    return bool(s.get("prompt_derived") or any(t.get("imported") for t in s.get("turns") or []) or (not s.get("turns") and (s.get("summary") or "").strip()))
+
+
+@app.get("/api/save-points")
+def list_save_points():
+    return {"items": _savepoint_list()}
+
+
+@app.get("/api/stories/{sid}/save-point")
+def story_save_point(sid: str):
+    """What a story's menu offers: its kept saves, and for an imported story without one, whether one can still be made."""
+    s = _story(sid)
+    kept = [m for m in _savepoint_list() if m["source_id"] == sid or m["id"] == s.get("savepoint")]
+    can, when = "", 0
+    if not kept:
+        if savepoints.unplayed(s):
+            can = "now"
+        elif found := _clean_backup(sid):      # (a summary-only import leaves no other mark once it has been played: the backup is the evidence)
+            can, when = "backup", found[1]
+    return {"items": kept, "can": can, "when": when, "imported": _was_imported(s)}
+
+
+@app.post("/api/stories/{sid}/save-point")
+def keep_story_save_point(sid: str):
+    """Keep a save point for a story imported earlier: the story as it is when it has not been played, otherwise the newest automatic backup from before its first move."""
+    s = _story(sid)
+    if savepoints.unplayed(s):
+        meta = savepoints.create(s, "later")
+    elif found := _clean_backup(sid):
+        old, when = found
+        old["id"] = sid
+        _strip_missing_pictures(old)
+        meta = savepoints.create(old, "backup", everything=False, saved_at=when)
+    else:
+        raise HTTPException(400, "This story has been played and no copy from before its first move is left, so there is nothing clean to keep.")
+    return {"item": meta}
+
+
+@app.post("/api/save-points/{spid}/fork")
+def fork_save_point(spid: str, body: ForkIn):
+    """A new story starting at the kept point. No AI is used."""
+    _savepoint(spid)
+    s = savepoints.fork(spid, body.title)
+    s = _story(s["id"])
+    if _strip_missing_pictures(s):
+        store.save_story(s)
+    return s
+
+
+@app.post("/api/save-points/{spid}/update")
+def update_save_point(spid: str):
+    """Replace the kept save with the original story as it is now (only before that story's first move)."""
+    meta, _ = _savepoint(spid)
+    try:
+        savepoints.update(spid, _story(meta["source_id"]))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"items": _savepoint_list()}
+
+
+@app.post("/api/save-points/{spid}/add-pictures")
+def add_save_point_pictures(spid: str):
+    """Copy into the kept save the pictures its characters have gained in the original story since."""
+    meta, _ = _savepoint(spid)
+    n = savepoints.add_pictures(spid, _story(meta["source_id"]))
+    return {"added": n, "items": _savepoint_list()}
+
+
+@app.delete("/api/save-points/{spid}")
+def delete_save_point(spid: str):
+    _savepoint(spid)
+    savepoints.delete(spid)
+    return {"items": _savepoint_list()}
 
 
 # ---------------- static UI ----------------
@@ -11840,6 +12501,10 @@ async def _extract_beats(sid: str) -> tuple[int, int]:
         fresh = _story(sid)
         res = beats.merge(fresh, events)
         store.save_story(fresh)
+        try:
+            savepoints.remember_beats(fresh, events)      # so a fork never reads the same prompt with the AI again
+        except Exception as e:
+            bugreport.note("save point", f"story beats: {e}", story=sid, error=e.__class__.__name__)
         return res
     finally:
         _beats_running.discard(sid)
@@ -11976,7 +12641,7 @@ def edit_beat(sid: str, iid: str, body: BeatIn):
     new = beats.clean_item({**it, **body.model_dump(exclude_none=True)}, old=it)
     new["edited"] = True
     if body.field is not None or body.value is not None or body.op is not None or body.after is not None:
-        new["fired"] = None          # a changed trigger starts over
+        new["fired"] = new["met"] = None          # a changed trigger starts over
     it.update(new)
     store.save_story(s)
     return _beats_view(sid)
@@ -11996,7 +12661,7 @@ def reset_beat(sid: str, iid: str):
     """Make a beat wait for its trigger again (it goes out again when due)."""
     s = _story(sid)
     it = _beat(s, iid)
-    it["fired"], it["off"], it["why"] = None, False, ""
+    it["fired"], it["off"], it["why"], it["met"] = None, False, "", None
     store.save_story(s)
     return _beats_view(sid)
 
@@ -12315,7 +12980,7 @@ def restart_story(sid: str, body: RestartIn):
     if new.get("opening"):
         new["opening_in_context"] = True           # an imported save skipped the opening: the new game begins with it
     for it in beats.get(new)["items"]:
-        it["fired"] = None
+        it["fired"] = it["met"] = None
         if it.get("off") and "passed" in str(it.get("why", "")):
             it["off"], it["why"] = False, ""
     store.save_story(new)
