@@ -163,17 +163,17 @@ function frPack() {
 
 // ---- 2c. restore from a backup ----
 function frRestore() {
-  const w = FR.w, st = w.backups || { dir: "", backups: [] };
+  const w = FR.w, st = w.found || w.backups || { dir: "", backups: [] };
   const fmt = (n) => (n > 1e9 ? (n / 1e9).toFixed(2) + " GB" : n > 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB");
   const rows = (st.backups || []).filter((b) => !b.damaged);
   modal(`${frHeader(w, "Restore from a backup", "Brings back your stories, pictures, avatars, libraries and settings from a backup made by this app. Your settings come back too, so after the restore the guide only asks for anything missing (API keys are not in a backup unless you ticked “Include API keys”).")}
     <h3>A backup .zip</h3>
-    <div class="hint">A file made with <b>Download a backup</b> (or <b>Download .zip</b> in the backup list).</div>
+    <div class="hint">A file made with <b>Download a backup</b> (or <b>Download .zip</b> in the backup list). Automatic backups are <code>storyteller-backup-….json</code> files instead: use the folder box below for those.</div>
     <div class="actions" style="justify-content:flex-start"><label class="btnlike">Choose a backup .zip…<input type="file" id="frBkZip" accept=".zip,application/zip" hidden></label></div>
     <h3>A backup folder</h3>
-    <div class="hint">The folder automatic backups were saved into, copied whole (with its <code>storyteller-files</code> folder). Type where it is on this computer, for example on a USB drive.</div>
-    <div class="aiKey"><input id="frBkDir" value="${esc(st.dir || "")}" placeholder="/media/you/Backup/storyteller or D:\\Backups\\storyteller"><button type="button" id="frBkLook">Look for backups</button></div>
-    <div id="frBkList">${rows.length ? `<div class="bklist">${rows.map((b) => `<div class="bkrow" data-name="${esc(b.name)}"><span><b>${esc(new Date(b.when * 1000).toLocaleString())}</b>${b.name.includes("before-restore") ? " · safety copy made before a restore" : ""}<small>${b.kind === "zip" ? "Full .zip" : "Restores"} ${fmt(b.bytes)}</small></span><button type="button" class="primary">Restore</button></div>`).join("")}</div>` : `<div class="hint">No backups in <code>${esc(st.dir || "")}</code>.</div>`}</div>
+    <div class="hint">Type where it is on this computer: the backup folder itself (copied whole, with its <code>storyteller-files</code> folder), or simply your old AI Storyteller folder. The app looks in its <code>data/backups/full</code> and a few folders below.</div>
+    <div class="aiKey"><input id="frBkDir" value="${esc(w.bkTyped || st.dir || "")}" placeholder="/media/you/Backup/storyteller or D:\\Backups\\storyteller"><button type="button" id="frBkLook">Look for backups</button></div>
+    <div id="frBkList">${rows.length ? `<div class="bklist">${rows.map((b) => `<div class="bkrow" data-name="${esc(b.name)}"><span><b>${esc(new Date(b.when * 1000).toLocaleString())}</b>${b.name.includes("before-restore") ? " · safety copy made before a restore" : ""}<small>${b.kind === "zip" ? "Full .zip" : "Restores"} ${fmt(b.bytes)}</small></span><button type="button" class="primary">Restore</button></div>`).join("")}</div>` : `<div class="hint">No backups found in <code>${esc(w.bkTyped || st.dir || "")}</code>${w.bkTyped ? " or the folders below it" : ""}.</div>`}${w.found && w.found.dir ? `<div class="hint">Found in <code>${esc(w.found.dir)}</code>.</div>` : ""}</div>
     <p class="hint" id="frBkNote"></p>
     ${frNav("start", null)}`);
   frBindNav("start");
@@ -194,18 +194,18 @@ function frRestore() {
     } catch (err) { $("frBkNote").textContent = err.message; busy(false); e.target.value = ""; }
   };
   $("frBkLook").onclick = async () => {
-    const dir = $("frBkDir").value.trim();
-    try {
-      config = await api("/config", { method: "PUT", body: { ...config, backup_dir: dir } });   // the backup list reads the configured folder; this also keeps later backups there
-      w.backups = await api("/backup/status"); w.backupDir = dir;
-    } catch (err) { $("frBkNote").textContent = err.message; return; }
+    const dir = $("frBkDir").value.trim(); if (!dir) return;
+    $("frBkLook").disabled = true; $("frBkNote").textContent = "Looking…";
+    try { w.found = await api("/backup/find?folder=" + encodeURIComponent(dir)); w.bkTyped = dir; }
+    catch (err) { $("frBkNote").textContent = err.message; $("frBkLook").disabled = false; return; }
     frRestore();
   };
   $("frBkList").onclick = async (e) => {
     const btn = e.target.closest("button"), row = btn && btn.closest(".bkrow"); if (!row) return;
     if (!confirm("Restore this backup? A safety copy of the current data is saved first. Files with the same names are replaced; nothing else is deleted.")) return;
     busy(true); btn.textContent = "Restoring…"; $("frBkNote").textContent = "Restoring… (a safety copy is saved first)";
-    try { done(await api(`/backup/saved/${encodeURIComponent(row.dataset.name)}/restore`, { method: "POST" })); }
+    const from = w.found && w.found.dir ? "?folder=" + encodeURIComponent(w.found.dir) : "";
+    try { done(await api(`/backup/saved/${encodeURIComponent(row.dataset.name)}/restore${from}`, { method: "POST" })); }
     catch (err) { $("frBkNote").textContent = err.message; btn.textContent = "Restore"; busy(false); }
   };
 }

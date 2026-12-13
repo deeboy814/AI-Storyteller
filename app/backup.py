@@ -256,6 +256,33 @@ def run_auto(cfg: dict, force: bool = False) -> dict | None:
         return info
 
 
+_SKIP = {STORE, "stories", "portraits", "images", "thumbs", "savepoints", "picture_bin", "videos", ".venv", ".git", "node_modules", "__pycache__"}
+
+
+def _has_backups(d: Path) -> bool:
+    try:
+        return d.is_dir() and any(NAME.match(f.name) and f.is_file() for f in d.iterdir())
+    except OSError:
+        return False
+
+
+def find_dir(start: str, depth: int = 4) -> Path | None:
+    """The folder that holds backups, starting from what the player typed: the folder itself, the usual places inside an app folder
+    (full/, backups/full/, data/backups/full/), then a short search of the folders below it."""
+    root = Path(start.strip().strip('"').strip("'")).expanduser()
+    if not root.is_dir():
+        return None
+    for d in (root, root / "full", root / "backups" / "full", root / "data" / "backups" / "full"):
+        if _has_backups(d):
+            return d
+    for here, dirs, _files in os.walk(root):
+        level = len(Path(here).relative_to(root).parts)
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP and not d.startswith(".")) if level < depth else []
+        if _has_backups(Path(here)):
+            return Path(here)
+    return None
+
+
 def saved_path(cfg: dict, name: str) -> Path:
     path = backup_dir(cfg) / name
     if not NAME.match(name) or not path.is_file():
