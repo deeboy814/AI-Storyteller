@@ -920,12 +920,31 @@ def test_pack_hidden():
     check("and the second event becomes due after the first", beats.is_due(s, second, 2), second)
 
 
+def test_welcome():
+    """The welcome guide's examples and the restore that follows a reinstall."""
+    ex = {e["id"]: e for e in call("GET", "/api/examples")}
+    check("the bundled example story and example prompt are offered", ex.get("lantern-market", {}).get("kind") == "pack" and ex.get("lighthouse-keepers", {}).get("kind") == "prompt", list(ex))
+    pr = call("GET", "/api/examples/lighthouse-keepers/prompt")
+    check("the example prompt comes without its how-to-use note", pr["prompt"].startswith("## World") and "Copy everything below" not in pr["prompt"], pr["prompt"][:80])
+    s = call("POST", "/api/examples/lantern-market/import")
+    check("the example story package opens as a new story with its cast", client.get(f"/api/stories/{s['id']}").status_code == 200 and len(s.get("cast") or []) > 0, (s.get("title"), len(s.get("cast") or [])))
+    check("an unknown example is refused", client.post("/api/examples/nope/import").status_code == 404)
+    # a backup made on another computer names a backup folder that is not here: the restore keeps this install's folder
+    cfg = store.load_config()
+    here = cfg.get("backup_dir", "")
+    from app import backup as bk
+    old = dict(cfg, backup_dir="/no/such/folder/from-the-old-computer")
+    bk._restore_config(json.dumps(old).encode(), cfg)
+    check("a restore keeps this install's backup folder when the backup's folder is missing", store.load_config().get("backup_dir", "") == here, store.load_config().get("backup_dir"))
+    store.save_config(cfg)
+
+
 TESTS = [("The code", test_code), ("Page and server match", test_page_calls), ("Saving", test_saving), ("Story turns", test_turns),
          ("Pictures and the picture bin", test_pictures), ("Backups", test_backups), ("World clock", test_clock),
          ("Draw sets", test_draw_sets), ("Story warnings", test_warnings), ("Local models' window", test_local_models),
          ("Claude's reply limit", test_reply_limit),
          ("Time-of-day story events", test_clock_events), ("Keeping the picture maker running", test_picture_maker),
-         ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden)]
+         ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden), ("Welcome guide", test_welcome)]
 
 
 def run() -> int:

@@ -817,6 +817,7 @@ async function showSettings(tab = "AI", opts = {}) {
       <div id="aiPick"></div><div id="aiPickImg" class="hidden"></div>
       <div id="artStyleBox"></div>
       <div class="hint">${story ? "Saved for this story, and used as the starting choice for new stories." : "Used as the starting choice for new stories (open a story to change it for that story)."}</div>
+      <div class="actions" style="justify-content:flex-start"><button type="button" id="sGuide" title="The welcome guide: suggests a narrator and a picture maker for a story and this computer, and can restore a backup">🧭 Run the welcome guide again</button></div>
       <h3>Claude's thinking</h3>
       <div class="grid2">${field("Thinking", '<select id="sThink"><option value="off">Lowest available</option><option value="on">On (more tokens)</option></select>', "Extra private reasoning before replying. Costs output tokens.")}
         ${field("Effort", '<select id="sEffort"><option value="low">Low (recommended)</option><option value="medium">Medium</option><option value="high">High</option></select>', "Low keeps hidden thinking short.")}
@@ -976,6 +977,7 @@ async function showSettings(tab = "AI", opts = {}) {
   $("sLan").onchange = lanFill; lanFill();
   $("sBugReport").onclick = () => showBugReport();
   $("sUpdNow").onclick = () => checkUpdates(true);
+  $("sGuide").onclick = () => { closeModal(); showWelcome(); };
   onModalClose = () => { applyTheme(config); onModalClose = null; };   // Cancel / click-away undoes the colour preview
   $("sBudAct").value = config.budget_action || "warn"; $("sCharMemSize").value = config.char_memory_size || "medium";
   api("/budget").then((b) => { $("sBudNow").textContent = `Spent so far: $${b.daily.spent.toFixed(2)} today` + (b.monthly.limit > 0 ? ` · $${b.monthly.spent.toFixed(2)} this month` : "") + " (estimated)."; }).catch(() => {});
@@ -990,6 +992,7 @@ async function showSettings(tab = "AI", opts = {}) {
   }).catch(() => {});
   const bkDone = (j) => {
     $("bkRestoreNote").textContent = `Restored ${j.files} files (${j.stories} stories). Reloading…`;
+    localStorage.setItem("frAfterRestore", "1");     // after the reload the welcome guide checks the restored stories' AI still works here
     if (j.damaged) alert(`Restored ${j.files} files. ${j.damaged} file(s) in that backup were missing or damaged and were not restored; any copy you have now was left as it is.`);
     setTimeout(() => location.reload(), 1500);
   };
@@ -1279,7 +1282,7 @@ async function checkUpdates(manual) {
     const list = await api("/stories");
     const last = localStorage.getItem("story");
     const id = list.find((s) => s.id === last) ? last : list[0] && list[0].id;
-    if (id) await openStory(id); else renderAll(false);
+    if (id && !localStorage.getItem("frAfterRestore")) await openStory(id); else renderAll(false);   // just restored: the welcome guide checks the AI before any story asks for it
     await showHome();   // start on the Home screen; the last story is already loaded behind it
   } finally { document.body.classList.remove("booting"); }   // the story screen stays hidden until Home is up, so it never flashes first
   if (config && config.update_check) setTimeout(() => checkUpdates(false), 1500);   // only when the player turned it on

@@ -347,6 +347,11 @@ def _restore_config(raw: bytes, current_cfg: dict) -> None:
         if not p.get("api_key"):
             p["api_key"] = old_keys.get(p["id"], "")
     new["rt_comfy_cmd"] = current_cfg.get("rt_comfy_cmd", "")
+    # A backup made on another computer (or before a reinstall) may name a backup folder that is not here: keep the one this install uses,
+    # so automatic backups do not start failing after a restore.
+    old_dir = (new.get("backup_dir") or "").strip()
+    if old_dir and not Path(old_dir).expanduser().is_dir():
+        new["backup_dir"] = current_cfg.get("backup_dir", "")
     store.save_config(new)
 
 

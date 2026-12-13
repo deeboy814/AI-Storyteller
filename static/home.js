@@ -47,6 +47,7 @@ async function showHome() {
     <div class="hhead"><h1>AI Storyteller</h1><span style="flex:1"></span>${story ? '<button id="hBack">← Back to story</button>' : ""}<label class="btnlike" title="Import a story package (.zip) exported from the story creator">📦 Open a story package<input type="file" id="hPack" accept=".zip,application/zip" hidden></label><button id="hSaves" title="Imported saves you kept: start new stories from them without any AI work">💾 Kept saves</button><button id="hLib" title="Avatars, characters and species you keep once and use in any story">📚 Library</button><button id="hMk" title="Which AI draws pictures, ComfyUI and the picture services">🖼 Picture makers</button><button id="hSet" title="Settings: AI models, memory and cost (usage), appearance, backups, storage">⚙ Settings</button><button id="hQuit" class="quitbtn" title="Close or restart AI Storyteller">${isThisComputer() ? "🚪 Quit" : "🔄 Restart"}</button></div>
     <div class="hgrid">
       ${list.map(card).join("")}
+      ${list.length ? "" : '<button class="hcard hnew" id="hGuide"><div class="hplus">🧭</div><b>Start here</b><small>The welcome guide: restore a backup, try the example story or paste a prompt, and pick an AI that suits it</small></button>'}
       <button class="hcard hnew" id="hNew"><div class="hplus">＋</div><b>New story</b><small>Write or paste a prompt and start playing</small></button>
       <button class="hcard hnew" id="hImp"><div class="hplus">📥</div><b>Import a save</b><small>Bring over a story played elsewhere: a summary or the whole text</small></button>
     </div></div>`;
@@ -61,6 +62,7 @@ async function showHome() {
   });
   home.querySelectorAll(".hedit").forEach((b) => b.onclick = () => showCardEditor(list.find((s) => s.id === b.dataset.edit)));
   $("hNew").onclick = () => editStory(null);
+  if ($("hGuide")) $("hGuide").onclick = () => showWelcome();
   $("hImp").onclick = () => showImport(list);
   $("hSaves").onclick = () => showSavePoints();
   $("hMk").onclick = () => asHomeDefaults(() => showArtHub("Makers"));
