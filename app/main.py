@@ -9892,18 +9892,32 @@ async def backup_restore(request: Request):
         up.unlink(missing_ok=True)
 
 
-def _saved_backup(name: str) -> Path:
+def _saved_backup(name: str, folder: str = "") -> Path:
+    cfg = store.load_config()
+    if folder:
+        cfg = {**cfg, "backup_dir": folder}
     try:
-        return backup.saved_path(store.load_config(), name)
+        return backup.saved_path(cfg, name)
     except KeyError:
         raise HTTPException(404, "That backup is no longer in the backup folder.")
 
 
 @app.post("/api/backup/saved/{name}/restore")
-async def backup_restore_saved(name: str, request: Request):
-    """Restore one of the backups listed from the backup folder."""
+async def backup_restore_saved(name: str, request: Request, folder: str = ""):
+    """Restore one of the backups listed from the backup folder (or from `folder`, a backup folder found with /api/backup/find)."""
     _local_only(request)
-    return await _restore_from(_saved_backup(name))
+    return await _restore_from(_saved_backup(name, folder))
+
+
+@app.get("/api/backup/find")
+def backup_find(request: Request, folder: str):
+    """Look for backups from a folder the player typed: the folder itself, an old app folder (its data/backups/full), or a folder a little below it.
+    Nothing is changed: the backup folder setting stays as it is."""
+    _local_only(request)
+    found = backup.find_dir(folder)
+    if not found:
+        return {"dir": "", "backups": []}
+    return {"dir": str(found), "backups": backup.list_backups({**store.load_config(), "backup_dir": str(found)})}
 
 
 @app.get("/api/backup/saved/{name}/check")

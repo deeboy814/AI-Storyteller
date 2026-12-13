@@ -929,6 +929,15 @@ def test_welcome():
     s = call("POST", "/api/examples/lantern-market/import")
     check("the example story package opens as a new story with its cast", client.get(f"/api/stories/{s['id']}").status_code == 200 and len(s.get("cast") or []) > 0, (s.get("title"), len(s.get("cast") or [])))
     check("an unknown example is refused", client.post("/api/examples/nope/import").status_code == 404)
+    # finding the backups from an old app folder (data/backups/full below it)
+    old_app = DATA / "old-install"
+    shutil.copytree(store.DATA / "backups" / "full", old_app / "data" / "backups" / "full")
+    hit = call("GET", "/api/backup/find", params={"folder": str(old_app)})
+    check("backups are found from the old app folder", hit["dir"].endswith("full") and hit["backups"], hit)
+    name = next(b["name"] for b in hit["backups"] if not b["damaged"])
+    r = call("POST", f"/api/backup/saved/{name}/restore", params={"folder": hit["dir"]})
+    check("a backup found that way can be restored", r.get("files", 0) > 0, r)
+    check("nothing is found in a folder without backups", call("GET", "/api/backup/find", params={"folder": str(ROOT / "static")})["dir"] == "")
     # a backup made on another computer names a backup folder that is not here: the restore keeps this install's folder
     cfg = store.load_config()
     here = cfg.get("backup_dir", "")

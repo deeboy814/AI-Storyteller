@@ -108,7 +108,7 @@ The first time the app starts, a short guide opens on the Home screen. It looks 
 | Choice | What happens |
 |---|---|
 | **▶ Continue “…”** | Shown when you already have stories. Checks the AI choices, then opens your latest story. |
-| **♻ Restore my stories from a backup** | Pick a backup `.zip`, or type where your backup folder is (for example on a USB drive) and press *Look for backups*. After the restore the app reloads and the guide checks that the narrator still works here, asking for any API key the backup did not include. |
+| **♻ Restore my stories from a backup** | Pick a backup `.zip`, or type where your backup folder is (for example on a USB drive), or simply your old AI Storyteller folder, and press *Look for backups*: it also looks in `data/backups/full` and a few folders below. After the restore the app reloads and the guide checks that the narrator still works here, asking for any API key the backup did not include. |
 | **🏮 Try the example story** | Adds *The Lantern Market* package in one click. |
 | **📝 Start from a story prompt** | Paste a prompt, load a `.txt`/`.md` file, or press *Use the example prompt*. The guide reads it (no AI used) for its length, stats and dice, and whether it is written for pictures, and you can mark it as adult content. |
 | **📦 Open a story package** / **📥 Continue a story played somewhere else** | The same as the Home buttons, with the AI chosen first. |
