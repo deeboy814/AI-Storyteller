@@ -29,6 +29,7 @@ window.__bugErr = [];
     <div class="tools" id="tools">
       <select id="modelSelect" title="Model"></select>
       <select id="imageSelect" title="Picture maker (this story)"></select>
+      <button class="icon lbl localsw" id="btnLocal" aria-pressed="false" title="Local only: play this story with models on this computer only, using the layered prompt made for small windows">💻 <span>Local</span></button>
       <button class="icon mobonly lbl" id="btnCast" title="Cast: characters, relationships and gallery">👥 <span>Cast</span></button>
       <button class="icon" id="btnTools" title="Story tools panel: Cast, Lore library, Avatar, Inventory, Journal, Search">🧰<span class="moblbl"> Tools</span></button>
       <button class="icon" id="btnSide" title="Status panel">ℹ️<span class="moblbl"> Panel</span></button>
@@ -112,6 +113,7 @@ window.__bugErr = [];
 <script src="/static/compare.js"></script>
 <script src="/static/media.js"></script>
 <script src="/static/app.js"></script>
+<script src="/static/localonly.js"></script>
 <script src="/static/leftbar.js"></script>
 </body>
 </html>
