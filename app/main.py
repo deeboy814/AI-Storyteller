@@ -8034,7 +8034,11 @@ def _pack_leveling(meta: dict, s: dict, notes: list[str]) -> bool:
 @app.post("/api/stories/import-pack")
 async def import_pack(request: Request):
     """Body is the raw .zip made by 'Share pack'. Creates a new story from it."""
-    z, meta, notes = _open_pack(await request.body())
+    return _import_pack(await request.body())
+
+
+def _import_pack(data: bytes) -> dict:
+    z, meta, notes = _open_pack(data)
     s = store.new_story(meta.get("title") or "Shared story", meta.get("subtitle", ""), meta.get("base_prompt", ""))
     sid = s["id"]
     for k in PACK_FIELDS:
@@ -8096,6 +8100,47 @@ async def import_pack(request: Request):
         s["cover"] = f"/portraits/{sid}/cover{Path(meta['cover']).suffix}?v={int(time.time())}"
     store.save_story(s)
     return {**s, "import_notes": notes}
+
+
+# ---------------- the examples that ship with the app (offered by the welcome guide) ----------------
+EXAMPLES = {
+    "lantern-market": {"kind": "pack", "file": "Example Story Package - The Lantern Market.zip", "title": "The Lantern Market",
+                       "blurb": "A ready-made story package that tours the app's features: cast with pictures, outfits, trackers, dice, story beats, lore and endings."},
+    "lighthouse-keepers": {"kind": "prompt", "file": "the-lighthouse-keepers.md", "title": "The Lighthouse Keepers",
+                           "blurb": "A short story prompt (a foggy coastal mystery) to paste and play, or to use as a model for your own."},
+}
+
+
+def _example_path(eid: str) -> Path:
+    e = EXAMPLES.get(eid)
+    path = ROOT / "examples" / e["file"] if e else None
+    if not path or not path.is_file():
+        raise HTTPException(404, "That example is not in this copy of the app (check the examples folder).")
+    return path
+
+
+@app.get("/api/examples")
+def examples_list():
+    """The bundled examples that are present in this copy of the app."""
+    return [{"id": k, "kind": e["kind"], "title": e["title"], "blurb": e["blurb"]} for k, e in EXAMPLES.items() if (ROOT / "examples" / e["file"]).is_file()]
+
+
+@app.get("/api/examples/{eid}/prompt")
+def example_prompt(eid: str):
+    """A bundled example story prompt: the text below its '---' line (the lines above it only explain how to use the file)."""
+    if (EXAMPLES.get(eid) or {}).get("kind") != "prompt":
+        raise HTTPException(404, "That example is not a story prompt.")
+    text = _example_path(eid).read_text(encoding="utf-8")
+    head, sep, body = text.partition("\n---\n")
+    return {"title": EXAMPLES[eid]["title"], "prompt": (body if sep else text).strip()}
+
+
+@app.post("/api/examples/{eid}/import")
+def example_import(eid: str):
+    """Add a bundled example story package as a new story (the same as opening the .zip with 📦 Open a story package)."""
+    if (EXAMPLES.get(eid) or {}).get("kind") != "pack":
+        raise HTTPException(404, "That example is not a story package.")
+    return _import_pack(_example_path(eid).read_bytes())
 
 
 @app.post("/api/stories/{sid}/update-from-pack")

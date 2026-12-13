@@ -6,7 +6,7 @@ Everything runs on your own computer. Your stories, pictures and settings are st
 
 What changed in each version is listed in [CHANGELOG.md](CHANGELOG.md).
 
-**Contents:** [What it is and isn't](#what-this-app-is-and-what-it-is-not) · [Download and install](#download-and-install) · [What you need](#what-you-need) · [Starting and stopping](#starting-and-stopping) · [Before your first story: settings to check](#before-your-first-story-settings-to-check) · [Quick start](#quick-start-five-minutes) · [Using the app](#using-the-app) ([playing](#playing), [cast and pictures](#cast-pictures-and-the-player), [outfits and places](#a-characters-pictures-outfits-places-and-the-picture-bin), [videos](#videos-moving-pictures)) · [Settings reference](#settings-reference) · [Troubleshooting](#troubleshooting) · [Technical notes](#technical-notes)
+**Contents:** [What it is and isn't](#what-this-app-is-and-what-it-is-not) · [Download and install](#download-and-install) · [What you need](#what-you-need) · [Starting and stopping](#starting-and-stopping) · [Before your first story: settings to check](#before-your-first-story-settings-to-check) · [Welcome guide and moving computers](#the-welcome-guide) · [Quick start](#quick-start-five-minutes) · [Using the app](#using-the-app) ([playing](#playing), [cast and pictures](#cast-pictures-and-the-player), [outfits and places](#a-characters-pictures-outfits-places-and-the-picture-bin), [videos](#videos-moving-pictures)) · [Settings reference](#settings-reference) · [Troubleshooting](#troubleshooting) · [Technical notes](#technical-notes)
 
 ---
 
@@ -49,7 +49,7 @@ What changed in each version is listed in [CHANGELOG.md](CHANGELOG.md).
 
    It checks Python, installs the app's libraries into the folder (nothing system-wide), adds an **AI Storyteller** icon to your Desktop and application menu, and offers to install Ollama (free local models). Answer the questions, or run `./install.sh --yes` to accept the optional steps. It is safe to run again.
 3. **Start the app:** double-click **AI Storyteller** (or run `./launch.sh`). Your browser opens the app at `http://127.0.0.1:8000`. Everything stays on your computer.
-4. Open **⚙ Settings** and follow [Before your first story](#before-your-first-story-settings-to-check).
+4. The **welcome guide** opens. Pick how you want to begin (restore a backup, try the example story, paste a story prompt, open a story package, or continue a story played elsewhere) and it suggests a narrator and, if you want pictures, a picture maker that suit that story and this computer. See [The welcome guide](#the-welcome-guide). The settings in [Before your first story](#before-your-first-story-settings-to-check) are worth a look afterwards.
 
 It runs on Linux (tested on Ubuntu) and Windows 10/11 (the Windows scripts have not yet been tried on a real Windows machine; if something fails, see Troubleshooting and please report it). It needs **Python 3.10 or newer**. To remove the desktop icon later run `./uninstall.sh` (Windows: `uninstall.bat`); your stories are not touched.
 
@@ -101,9 +101,34 @@ Open **⚙ Settings** (from the Home screen or inside a story). These are the se
 
 Local-model owners should also glance at **Context size** (⚙ Settings → Story & narration, also reached from 📝 Story → Writing & panel: how much text a local model reads at once; bigger remembers more but needs more video memory; 8192 is safe on 12 GB). Whenever an Ollama model narrates, the app fits each request to this size, with or without Local-model mode: Ollama would otherwise cut an oversized request without saying so. The oldest history is left out first (a note under the reply says so), room is kept for the reply, and the reply is limited to that room. A story prompt too big to leave any room is not sent, and the message says what size it needs: long story prompts can need 16384 or much more.
 
+## The welcome guide
+
+The first time the app starts, a short guide opens on the Home screen. It looks at what this install already has (stories, backups in the backup folder, saved API keys, Ollama, ComfyUI and your graphics card) and asks how you want to begin:
+
+| Choice | What happens |
+|---|---|
+| **▶ Continue “…”** | Shown when you already have stories. Checks the AI choices, then opens your latest story. |
+| **♻ Restore my stories from a backup** | Pick a backup `.zip`, or type where your backup folder is (for example on a USB drive) and press *Look for backups*. After the restore the app reloads and the guide checks that the narrator still works here, asking for any API key the backup did not include. |
+| **🏮 Try the example story** | Adds *The Lantern Market* package in one click. |
+| **📝 Start from a story prompt** | Paste a prompt, load a `.txt`/`.md` file, or press *Use the example prompt*. The guide reads it (no AI used) for its length, stats and dice, and whether it is written for pictures, and you can mark it as adult content. |
+| **📦 Open a story package** / **📥 Continue a story played somewhere else** | The same as the Home buttons, with the AI chosen first. |
+| **⚙ Just set up the AI for now** | Only the AI choices. |
+
+Then it suggests a **narrator** to fit the story and this computer: your current choice if it works, the recommendation, each online service you have a key for (a flagship rather than a budget model for stories with stats and numbers), and the biggest local model that runs well. For an adult story, a local model and Grok come first, since Claude, ChatGPT and Gemini often refuse explicit scenes. Choosing a local narrator offers **Local-model mode**, and a larger **Context size** if the prompt needs it. Keys can be pasted right there, and *Choose each job myself* opens the full chooser. Next comes **pictures** (text only, or a picture maker: ComfyUI first for adult stories, with a warning when a local narrator and local pictures will not both fit in video memory), then a **spending warning** (only when something you picked is an online service) and **automatic backups** (every 3 days by default; point them at another drive). Finally it opens the story, and the story's own set-up window asks who you play.
+
+*Later* closes the guide until the next start; *Don't show again* closes it for good. Open it any time from **⚙ Settings → AI models → 🧭 Run the welcome guide again**, or from the **🧭 Start here** card on an empty Home screen.
+
+### Moving to a new computer (or after reinstalling)
+
+1. Install the app on the new computer ([Download and install](#download-and-install)).
+2. Copy your backup to it: a backup `.zip`, or the **whole** backup folder (the `storyteller-backup-*.json` files need the `storyteller-files` folder beside them).
+3. Start the app. In the welcome guide choose **♻ Restore my stories from a backup** and pick the `.zip`, or type the folder's location and press *Look for backups*, then **Restore** the newest one. (Without the guide: ⚙ Settings → Libraries & backup.)
+4. The app reloads and the guide asks for any missing API keys. Backups leave keys out unless *Include API keys* was ticked. If the backup named a backup folder that does not exist on this computer, the app keeps using this computer's folder.
+5. Local models and ComfyUI are not part of a backup: install Ollama and `ollama pull` the same models (and ComfyUI with your checkpoints) on the new computer, then press *Re-scan* in the guide.
+
 ## Quick start (five minutes)
 
-1. Start the app and open **⚙ Settings → AI models**. Choose a narrator and paste your key. Press **Save**.
+1. Start the app. The [welcome guide](#the-welcome-guide) helps you pick a story and a narrator; to do it by hand instead, open **⚙ Settings → AI models**, choose a narrator and paste your key, and press **Save**.
 2. On the **Home** screen press **＋ New story**. Type a title and paste or write a story prompt (the world, characters, rules and writing style). Press **Create & play**.
 3. A set-up window asks who you are, along with a few other choices. Check your character (see [Choosing your character](#choosing-your-character-for-a-new-story)) and press **Start the story**.
 4. Press **Begin the story** (or type your first move) and press **Send**.
