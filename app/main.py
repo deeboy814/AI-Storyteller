@@ -1996,7 +1996,10 @@ def _model_family(name: str) -> str:
 
 def _is_anima(name: str) -> bool:
     """An Anima-family model (Anima and models made from it): Danbooru tags with Anima's own quality, rating and negative words, and a text encoder that also reads a short sentence."""
-    return bool(re.search(r"anima(?!gine)", name or "", re.IGNORECASE))
+    if re.search(r"anima(?!gine)", name or "", re.IGNORECASE):
+        return True
+    from . import catalog
+    return bool(name) and catalog.diffusion_kind(name) == "anima"      # a finetune with another name: told from the file's own layers
 
 
 def _face_ref_plan(prov: dict, ch: dict, mood: str, bare: bool, head: bool) -> dict | None:

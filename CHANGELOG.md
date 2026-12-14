@@ -28,7 +28,7 @@
 
 ### Removed
 
-- **The bundled workflows and model lists no longer carry one person's own model choices.** The "★ Tested with" LoRA list is now empty (you can add your own in `static/images.js`), the extra MiniMax H3 workflow with an adult add-on LoRA is gone, and the built-in MiniMax H3 workflow no longer chains three third-party motion LoRAs (add your own LoRAs under Video generation). Hints and examples name model families instead of specific community models. Model-family detection is unchanged.
+- **The bundled workflows and model lists no longer carry one person's own model choices.** The "★ Tested with" LoRA list is now empty (you can add your own in `static/images.js`), the extra MiniMax H3 workflow with an adult add-on LoRA is gone, and the built-in MiniMax H3 workflow no longer chains three third-party motion LoRAs (add your own LoRAs under Video generation). Hints and examples name model families instead of specific community models. A model is still recognised by its family: an Anima-family model with another name is now told from the model file's own layers instead of a list of names.
 
 ### Fixed
 
