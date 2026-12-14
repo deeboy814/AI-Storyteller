@@ -4953,6 +4953,7 @@ class AnimateIn(BaseModel):
     adult: bool | None = None      # None = decided from the picture's saved prompt and the motion words
     lora_strengths: dict[str, float] | None = None      # the LoRA sliders (positions and finishes): a dict = use and remember it, None = use what is remembered
     prompt: str | None = None      # the full video prompt the player typed: text = use it and keep it as this picture's default, "" = forget the saved one, None = use the saved one if there is one
+    style: str = ""                # "new" (ready-made / full prompts with the img2vid workflow), "older" (the 1.8.1 short prompt and workflow), "" = the setting (video_prompt_style)
 
 
 def _video_provider(cfg: dict) -> dict:
@@ -5339,6 +5340,12 @@ def _video_lora_values() -> dict:
     return {k: float(v) for k, v in d.items() if isinstance(v, (int, float))} if isinstance(d, dict) else {}
 
 
+def _video_style(prov: dict, chosen: str = "") -> str:
+    """"new" or "older": the choice in the Animate window, else the setting (🖼 Art → Picture makers → Adult (NSFW) videos → Video prompt style). Default: new."""
+    style = (chosen or prov.get("video_prompt_style") or "new").strip().lower()
+    return "older" if style == "older" else "new"
+
+
 async def _slider_loras(prov: dict, mood: str) -> tuple[list[tuple[str, float]], str]:
     """([(LoRA, the workflow's own strength)] for each of the img2vid workflow's LoRAs that is installed, why there are none).
     Only picture types with a ready-made prompt (positions and finishes) use that workflow. An empty list means: use the older workflow.
@@ -5380,7 +5387,11 @@ def _save_video_loras(values: dict, defaults: list[tuple[str, float]]) -> None:
 def video_prompt_get(url: str):
     """The full video prompt saved for this picture (empty when there is none)."""
     _, clean = _pic_path(url)
-    return {"prompt": _video_prompts().get(clean, "")}
+    try:
+        style = _video_style(_video_provider(store.load_config()))
+    except HTTPException:
+        style = "new"
+    return {"prompt": _video_prompts().get(clean, ""), "style": style}
 
 
 @app.get("/api/videos/loras")
@@ -5405,7 +5416,7 @@ class ScriptDraftIn(BaseModel):
 @app.post("/api/videos/script-draft")
 async def video_script_draft(body: ScriptDraftIn):
     """For the Animate window: an AI looks at the picture and writes a full video prompt in the layout of the video workflow's own prompt, to edit and keep. Nothing is saved here."""
-    plan = await _animate_plan(AnimateIn(url=body.url, story=body.story, motion=body.motion, adult=body.adult), use_saved=False, draft=True)
+    plan = await _animate_plan(AnimateIn(url=body.url, story=body.story, motion=body.motion, adult=body.adult, style="new"), use_saved=False, draft=True)
     if not plan.get("script"):
         raise HTTPException(400, "The ✨ draft only works for adult position and finish pictures, with the img2vid workflow under Picture makers → Video generation and its LoRAs installed in ComfyUI. This clip uses the older workflow, so type the prompt yourself.")
     text, why = await _write_video_script(plan)
@@ -5432,17 +5443,21 @@ async def _animate_plan(body: AnimateIn, use_saved: bool = True, draft: bool = F
     except HTTPException:
         story = None
     ch = _pictured_character(story, clean)
+    older = _video_style(prov, body.style) == "older"      # the player chose the older (1.8.1) prompts: no ready-made or full prompts, no img2vid workflow
     own = ""         # a full prompt of the player's: typed now (kept as this picture's default) or saved earlier
-    if use_saved:
+    if use_saved and not older:
         own = (body.prompt if body.prompt is not None else _video_prompts().get(clean, "")).strip()
     if ch and video_templates.is_minor(ch) and (adult[1] or _is_explicit(f"{body.motion} {own}", cfg)):
         raise HTTPException(400, f"No adult video: {ch['name']}'s description says they are under 18.")
-    if use_saved and body.prompt is not None:
+    if use_saved and body.prompt is not None and not older:
         _set_video_prompt(clean, body.prompt)
     # The img2vid workflow is only for adult positions and finishes, and only when ComfyUI has its LoRAs. Everything else uses the older workflow, as in 1.8.1.
     template, why_not = "", ""
     sliders: list[tuple[str, float]] = []
-    if adult[1] and _long_prompt_workflow(prov):
+    if older:
+        if _long_prompt_workflow(prov):
+            prov = {**prov, "video_workflow": "" if _long_prompt_workflow(base) else base.get("video_workflow", "")}
+    elif adult[1] and _long_prompt_workflow(prov):
         sliders, no_loras = await _slider_loras(prov, mood)
         if sliders and not own:
             template, why_not = _template_prompt(story, ch, mood)
