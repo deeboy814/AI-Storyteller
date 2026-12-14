@@ -7671,7 +7671,10 @@ async def turn(sid: str, body: TurnIn):
                 story.update({k: _story(sid)[k] for k in ("tracker",)})
             rprov, rmodel = _role(cfg, story, "recaps", "memory summary")
             upto_was = story.get("summary_upto", 0)
-            await _maybe_summarize(story, cfg, rprov, rmodel, prov)
+            try:
+                await _maybe_summarize(story, cfg, rprov, rmodel, prov)
+            except providers.Refusal as e:      # the memory writer declined: the move goes on, and the summary is tried again next move
+                yield _sse({"t": "note", "v": f"The memory summary was not updated this move. {e} It will try again next move; the model for it is Recaps & helpers (⚙ Settings)."})
             usage.set_ctx(sid, "story narration")
             # The saved picture lists in the cached part of the prompt are refreshed only when that costs nothing extra: the memory summary was just rewritten
             # (so the cache is rewritten anyway) or Claude's cache had gone cold. Otherwise new pictures travel as a short update at the end of the message.
@@ -7801,7 +7804,11 @@ async def turn(sid: str, body: TurnIn):
             yield _sse({"t": "done", "story": saved})
         except Exception as e:  # shown to the player; the turn is not saved
             bugreport.note("turn", str(e) or e.__class__.__name__, story=sid, error=e.__class__.__name__)
-            yield _sse({"t": "error", "v": str(e) or e.__class__.__name__})
+            # which model failed, so the page can offer the same move on another model (or one on this computer); a refusal also carries the service's reason
+            by = {"provider": prov["id"], "model": model, "local": prov.get("type") == "ollama"}
+            if isinstance(e, providers.Refusal):
+                by.update(provider=e.provider_id, model=e.model, refused=True, provider_name=e.provider_name, reason=e.reason, category=e.category)
+            yield _sse({"t": "error", "v": str(e) or e.__class__.__name__, **({"by": by} if isinstance(e, providers.ProviderError) or isinstance(e, httpx.HTTPError) else {})})
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
