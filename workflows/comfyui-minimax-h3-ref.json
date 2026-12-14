@@ -81,7 +81,7 @@
   "class_type": "CFGGuider",
   "inputs": {
    "model": [
-    "22",
+    "4",
     0
    ],
    "positive": [
@@ -111,7 +111,7 @@
   "class_type": "BasicScheduler",
   "inputs": {
    "model": [
-    "22",
+    "4",
     0
    ],
    "scheduler": "simple",
@@ -177,39 +177,6 @@
    "filename_prefix": "storyteller_video",
    "format": "mp4",
    "codec": "h264"
-  }
- },
- "20": {
-  "class_type": "LoraLoaderModelOnly",
-  "inputs": {
-   "model": [
-    "4",
-    0
-   ],
-   "lora_name": "motion_lora_a.safetensors",
-   "strength_model": 1.0
-  }
- },
- "21": {
-  "class_type": "LoraLoaderModelOnly",
-  "inputs": {
-   "model": [
-    "20",
-    0
-   ],
-   "lora_name": "motion_lora_b.safetensors",
-   "strength_model": 1.0
-  }
- },
- "22": {
-  "class_type": "LoraLoaderModelOnly",
-  "inputs": {
-   "model": [
-    "21",
-    0
-   ],
-   "lora_name": "repair_lora.safetensors",
-   "strength_model": 1.0
   }
  }
 }

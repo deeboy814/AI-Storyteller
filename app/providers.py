@@ -25,6 +25,41 @@ class ProviderError(Exception):
     pass
 
 
+class Refusal(ProviderError):
+    """The service declined to answer (a safety or content-policy refusal), as opposed to failing. `reason` is the service's own words (its refusal
+    text, stop details or error message), or "" when it gave none; the app never makes one up."""
+
+    def __init__(self, p: dict, model: str, reason: str = "", category: str = ""):
+        self.provider_id, self.provider_name, self.model = p.get("id", ""), p.get("name") or p.get("id", ""), model
+        self.reason, self.category = " ".join(str(reason or "").split())[:800], str(category or "")
+        why = f" The reason it gave: {self.reason}" if self.reason else " It gave no reason."
+        super().__init__(f"{self.provider_name} ({model}) refused this request." + (f" Category: {self.category}." if self.category else "") + why)
+
+
+# Words that mark an error answer as a content-policy refusal rather than a broken request (OpenAI, Azure, Gemini, OpenRouter, Anthropic wordings).
+_POLICY = re.compile(r"content[ _-]?(?:filter|policy|management)|moderation|flagged|blocked by|prohibited[ _]content|safety (?:system|filter|reasons|settings block)|"
+                     r"usage polic|violat\w* (?:our|the)|responsible ai|(?-i:\bSAFETY\b)", re.I)
+
+
+def _error_text(body: str) -> str:
+    """The message inside a JSON error answer (plus OpenRouter's moderation reasons), or the raw body."""
+    try:
+        d = json.loads(body)
+    except Exception:
+        return body.strip()
+    e = d.get("error", d) if isinstance(d, dict) else d
+    if isinstance(e, list) and e:
+        e = e[0].get("error", e[0]) if isinstance(e[0], dict) else e[0]
+    if not isinstance(e, dict):
+        return str(e)
+    msg = str(e.get("message") or e.get("code") or body).strip()
+    meta = e.get("metadata") or {}
+    reasons = meta.get("reasons") if isinstance(meta, dict) else None
+    if reasons:
+        msg += " (" + ", ".join(map(str, reasons)) + ")"
+    return msg
+
+
 class Usage(dict):
     """Token accounting for one request: input (new, uncached), cache_read, cache_write, output."""
 
@@ -49,10 +84,17 @@ def _plain(messages, style: str = "ollama") -> list[dict]:
     return out
 
 
-async def _check(resp: httpx.Response) -> None:
+async def _check(resp: httpx.Response, p: dict | None = None, model: str = "") -> None:
     if resp.status_code >= 400:
-        body = (await resp.aread()).decode("utf-8", "replace")[:500]
-        raise ProviderError(f"{resp.status_code} from {resp.url.host}: {body}")
+        body = (await resp.aread()).decode("utf-8", "replace")[:2000]
+        _maybe_refusal(resp.status_code, body, p, model)
+        raise ProviderError(f"{resp.status_code} from {resp.url.host}: {body[:500]}")
+
+
+def _maybe_refusal(status: int, body: str, p: dict | None, model: str) -> None:
+    """A 400/403 whose text says a content policy blocked it is a refusal: raised as one, with the service's own message as the reason."""
+    if p is not None and status in (400, 403) and _POLICY.search(body):
+        raise Refusal(p, model, _error_text(body))
 
 
 _MERGE_SYSTEM: dict[str, bool] = {}
@@ -172,9 +214,10 @@ async def _anthropic(p, model, system, messages, temperature, max_tokens, num_ct
 
     async def once():
         use = Usage(input=0, cache_read=0, cache_write=0, output=0, thinking=0)
+        refused = None
         async with httpx.AsyncClient(timeout=TIMEOUT) as c:
             async with c.stream("POST", url, headers=headers, json=body) as r:
-                await _check(r)
+                await _check(r, p, model)
                 async for line in r.aiter_lines():
                     if not line.startswith("data:"):
                         continue
@@ -192,10 +235,17 @@ async def _anthropic(p, model, system, messages, temperature, max_tokens, num_ct
                         use["output"] = u.get("output_tokens", use["output"])
                         if (d.get("delta") or {}).get("stop_reason") == "max_tokens":
                             use["cut"] = True          # stopped by the reply-length limit, not finished
+                        if (d.get("delta") or {}).get("stop_reason") == "refusal":   # Claude's safety check declined: stop_details says why, when given
+                            refused = (d.get("delta") or {}).get("stop_details") or d.get("stop_details") or {}
                         use["thinking"] = (u.get("output_tokens_details") or {}).get("thinking_tokens", 0) or 0
                     elif t == "error":
-                        raise ProviderError(d["error"].get("message", "unknown error"))
+                        msg = d["error"].get("message", "unknown error")
+                        if _POLICY.search(msg):
+                            raise Refusal(p, model, msg)
+                        raise ProviderError(msg)
         yield use
+        if refused is not None:
+            raise Refusal(p, model, refused.get("explanation") or "", refused.get("category") or "")
 
     if extra.get("effort"):
         body["output_config"] = {"effort": extra["effort"]}   # low/medium/high: how much Claude thinks before answering
@@ -219,6 +269,8 @@ async def _anthropic(p, model, system, messages, temperature, max_tokens, num_ct
             async for item in once():
                 yield item
             return
+        except Refusal:
+            raise
         except ProviderError as e:
             msg = str(e).lower()
             if attempt < 3 and "temperature" in body and "temperature" in msg and "deprecated" in msg:
@@ -283,21 +335,27 @@ async def _openai(p, model, system, messages, temperature, max_tokens, num_ctx, 
                         q.add("no_temp"); continue
                     if "reasoning" in low and "no_effort" not in q:
                         q.add("no_effort"); continue
+                    _maybe_refusal(400, text, p, model)
                     raise ProviderError(f"400 from {r.url.host}: {text[:500]}")
                 if r.status_code in (503, 529) and busy < 3:
                     busy += 1
                     await r.aread()
                     await asyncio.sleep(2 * busy)
                     continue
-                await _check(r)
-                cut = False
+                await _check(r, p, model)
+                cut, refusal, filtered = False, "", ""
                 async for line in r.aiter_lines():
                     if not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
-                        return
+                        break
                     d = json.loads(data)
+                    if d.get("error"):        # some services (OpenRouter) report a block mid-stream as an error object
+                        msg = _error_text(json.dumps(d))
+                        if _POLICY.search(json.dumps(d)):
+                            raise Refusal(p, model, msg)
+                        raise ProviderError(msg)
                     u = d.get("usage")
                     if u:
                         cached = ((u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0)
@@ -305,9 +363,14 @@ async def _openai(p, model, system, messages, temperature, max_tokens, num_ctx, 
                     for ch in d.get("choices", []):
                         if ch.get("finish_reason") == "length":
                             cut = True
+                        if ch.get("finish_reason") == "content_filter" or str(ch.get("native_finish_reason") or "").upper() in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"):
+                            filtered = str(ch.get("native_finish_reason") or ch.get("finish_reason"))
+                        refusal += (ch.get("delta") or {}).get("refusal") or ""     # the model's own refusal message (OpenAI), sent instead of content
                         chunk = (ch.get("delta") or {}).get("content")
                         if chunk:
                             yield chunk
+                if refusal or filtered:
+                    raise Refusal(p, model, refusal.strip() or f'The service\'s content filter stopped the reply (finish reason "{filtered}").')
                 return
     raise ProviderError("The model kept rejecting the request settings.")
 

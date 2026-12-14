@@ -577,9 +577,12 @@ def _in_action_scene(story: dict) -> bool:
 
 def picture_reminder(story: dict) -> str:
     """A short per-turn reminder placed right before the narrator writes (the long rules sit far back and a long history of replies that
-    followed the listed moods pulls the narrator toward repeating them). Only for stories with "Ask for exact moods" and/or "Scene picture most turns" on, or with Places pictures."""
+    followed the listed moods pulls the narrator toward repeating them). Sent whenever the story has pictured characters (the portrait rule alone was being skipped), and for "Ask for exact moods", "Scene picture most turns" or Places pictures."""
     art = story.get("art") or {}
     lines = []
+    if art.get("portraits", True) and any(c.get("moods") and not c.get("generic") for c in story.get("cast") or []):
+        lines.append("Put a portrait tag [[Name/mood]] on its own line directly above the first line of each listed character who speaks or reacts in this reply "
+                     "(only characters listed in PICTURES AVAILABLE, only their listed moods).")
     if art.get("exact_moods") and art.get("portraits", True) and any(c.get("moods") for c in story.get("cast") or []):
         lines.append("In each portrait tag name the character's exact feeling. A listed mood that is only close does not count: "
                      "for teasing, mischievous or smug do not use a smile mood; for worried or anxious do not use fear; for shocked, flustered or stunned do not use surprise; "
@@ -668,7 +671,8 @@ def style_block(story: dict) -> str:
     return ("=== NARRATION STYLE (chosen by the player; follow it every turn, but the story's own rules and required formats come first) ===\n" + "\n".join("- " + x for x in lines))
 
 
-def build(story: dict, beats_note: str = "", local: bool = False) -> Built:
+def engine_rules(story: dict) -> tuple[str, str | None]:
+    """(the app's rules for the narrator, the app-drawn status line or None). Shared by the classic and the layered (local) prompt."""
     use_state = story.get("use_state_block", True)
     core_rules = ENGINE_CORE.replace("Never decide the\nplayer character's actions or words beyond what the player stated.", ACTS_RULE) if story.get("narrator_acts") else ENGINE_CORE
     rules = core_rules + ("\n" + ENGINE_STATE if use_state else "")
@@ -679,6 +683,23 @@ def build(story: dict, beats_note: str = "", local: bool = False) -> Built:
     drawn = appstatus.last_block(story) if story.get("app_status") else None     # the app writes the status line, so the narrator leaves it out
     if drawn:
         rules += "\n\n" + appstatus.RULE
+    return rules, drawn
+
+
+def recent_messages(story: dict, drawn: str | None) -> list[dict]:
+    """The history since the memory summary as chat messages (the opening first while nothing is summarized). Shared by both prompt layouts."""
+    start = min(story.get("summary_upto", 0), len(story["turns"]))
+    labels = appstatus.rules.expected_labels(story) if drawn else []
+    messages = [{"role": t["role"], "content": BEGIN_NOTE if _is_begin(story, t) else (compact_tags(appstatus.strip(t["text"], labels) if drawn else t["text"]) if t["role"] == "assistant" else move_text(t))} for t in story["turns"][start:]]
+    opening = opening_for_model(story)
+    if opening and start == 0:   # the opening is the story's first message (older, summarized stories no longer need it)
+        messages = [{"role": "user", "content": "(The story begins.)"}, {"role": "assistant", "content": opening}] + messages
+    return messages
+
+
+def build(story: dict, beats_note: str = "", local: bool = False) -> Built:
+    use_state = story.get("use_state_block", True)
+    rules, drawn = engine_rules(story)
     name = player_name(story)
     core = "\n\n".join(p for p in (story.get("base_prompt", "").strip(), avatar_block(story), cast_block(story), species_block(story), names_block(story), endings_block(story), images_block(story), rules, content_block(story)) if p)
     extras = []
@@ -726,12 +747,7 @@ def build(story: dict, beats_note: str = "", local: bool = False) -> Built:
         for note in (localfix.repeat_note(story), localfix.length_note(story)):
             if note:
                 tail = (tail + "\n\n" if tail else "") + note
-    start = min(story.get("summary_upto", 0), len(story["turns"]))
-    labels = appstatus.rules.expected_labels(story) if drawn else []
-    messages = [{"role": t["role"], "content": BEGIN_NOTE if _is_begin(story, t) else (compact_tags(appstatus.strip(t["text"], labels) if drawn else t["text"]) if t["role"] == "assistant" else move_text(t))} for t in story["turns"][start:]]
-    opening = opening_for_model(story)
-    if opening and start == 0:   # the opening is the story's first message (older, summarized stories no longer need it)
-        messages = [{"role": "user", "content": "(The story begins.)"}, {"role": "assistant", "content": opening}] + messages
+    messages = recent_messages(story, drawn)
     # Prompts written for other platforms use {user} for the player's character.
     sub = lambda t: t.replace("{{user}}", name).replace("{user}", name)          # {{user}} is how other apps write it
     return Built(sub(core), sub("\n\n".join(extras)), messages, sub(tail))

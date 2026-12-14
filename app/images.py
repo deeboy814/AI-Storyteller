@@ -403,6 +403,29 @@ def _warn_lora_family(model: str, loras: list[tuple[str, float]]) -> None:
         pass
 
 
+def video_outputs(outputs: dict) -> list[dict]:
+    """The finished clips in a ComfyUI history entry, as {"filename", "subfolder"}: the usual SaveVideo / SaveWEBM / VHS lists (videos, gifs, images), then any other
+    list of results that names a clip file (the MiniMax H3 save node reports {"h3_result": [{"clip": "folder/clip_00013.mp4"}]})."""
+    ok = lambda name: str(name or "").lower().endswith((".mp4", ".webm"))
+    found = []
+    for out in outputs.values():
+        if not isinstance(out, dict):
+            continue
+        for img in [*out.get("videos", []), *out.get("gifs", []), *out.get("images", [])]:
+            if isinstance(img, dict) and ok(img.get("filename")) and img.get("type", "output") == "output":
+                found.append({"filename": img["filename"], "subfolder": img.get("subfolder", "")})
+    if found:
+        return found
+    for out in outputs.values():
+        for items in (out.values() if isinstance(out, dict) else []):
+            for it in items if isinstance(items, list) else []:
+                path = next((it[k] for k in ("clip", "path", "video", "filename") if isinstance(it, dict) and ok(it.get(k))), "") if isinstance(it, dict) else ""
+                if path and ".." not in path and not path.startswith("/"):
+                    folder, _, name = path.replace("\\", "/").rpartition("/")
+                    found.append({"filename": name, "subfolder": folder})
+    return found
+
+
 async def _comfyui(p, prompt, negative, shape, refs, seed):
     base = (p.get("base_url") or "http://127.0.0.1:8188").rstrip("/")
     STOP["bases"].add(base)
@@ -444,6 +467,8 @@ async def _comfyui(p, prompt, negative, shape, refs, seed):
         seed = int(os.environ["STORYTELLER_TEST_SEED"])
     values = {"prompt": prompt, "negative": negative, "seed": seed if seed is not None else random.randint(0, 2**32 - 1),
               "width": w, "height": h, "model": p.get("model", "")}
+    if p.get("_video"):       # a MiniMax H3 workflow that keeps prompt, seed and shape in helper nodes: the app fills those boxes (no other change to the workflow)
+        wf = fill_h3_boxes(wf, values["prompt"], values["seed"], (w, h), p.get("_seconds"))
     try:
         async with httpx.AsyncClient(timeout=TIMEOUT) as c:
             names = []
@@ -480,12 +505,10 @@ async def _comfyui(p, prompt, negative, shape, refs, seed):
                     if (entry.get("status") or {}).get("status_str") == "error":
                         raise ImageError("ComfyUI reported an error while running the workflow (check its console).")
                     if p.get("_video"):       # animate: the workflow's SaveVideo / SaveWEBM / VHS node writes an .mp4 or .webm (listed under images, videos or gifs)
-                        for out in (entry.get("outputs") or {}).values():
-                            for img in [*out.get("videos", []), *out.get("gifs", []), *out.get("images", [])]:
-                                if str(img.get("filename", "")).lower().endswith((".mp4", ".webm")) and img.get("type", "output") == "output":
-                                    v = await c.get(f"{base}/view", params={"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": "output"})
-                                    _fail(v, "ComfyUI video fetch")
-                                    return v.content
+                        for img in video_outputs(entry.get("outputs") or {}):
+                            v = await c.get(f"{base}/view", params={"filename": img["filename"], "subfolder": img.get("subfolder", ""), "type": "output"})
+                            _fail(v, "ComfyUI video fetch")
+                            return v.content
                         raise ImageError("The workflow finished but saved no video. It needs a SaveVideo (or SaveWEBM) node ending in an .mp4 or .webm.")
                     for out in (entry.get("outputs") or {}).values():
                         for img in out.get("images", []):
@@ -573,7 +596,11 @@ def prepare_workflow(wf: dict, kind: str = "image") -> tuple[dict, list[str]]:
             notes.append("WARNING: there is no Save Video node (SaveVideo, SaveWEBM or Video Combine), so the finished clip cannot be found")
     elif not any(c.startswith("SaveImage") or c == "PreviewImage" for c in classes):
         notes.append("WARNING: there is no Save Image node")
-    if "{{prompt}}" not in done and "{{prompt}}" not in json.dumps(wf):
+    boxes = h3_boxes(wf)
+    if boxes.get("prompt"):
+        notes.append("the prompt text box" + (", the seed box" if boxes.get("seed") else "") + (" and the picture-shape box (Resolution Selector)" if boxes.get("size") else "") + " are filled in by the app for every clip; the workflow itself is left as it is"
+                     + (" (the long prompt in it is used as the model answer when the app writes a new one)" if script_example(wf) else ""))
+    elif "{{prompt}}" not in done and "{{prompt}}" not in json.dumps(wf):
         notes.append("WARNING: no prompt text was found to fill in, so every picture would use the prompt typed in the file")
     return wf, notes
 
@@ -594,13 +621,61 @@ def scale_motion_loras(wf: dict, factor: float) -> dict:
     if abs(factor - 1.0) < 0.01:
         return wf
     for n in wf.values():
-        if isinstance(n, dict) and str(n.get("class_type", "")).startswith("LoraLoader"):
+        if isinstance(n, dict) and str(n.get("class_type", "")).startswith("Power Lora Loader"):      # rgthree: each LoRA is a {"on", "lora", "strength"} entry
+            for v in (n.get("inputs") or {}).values():
+                if isinstance(v, dict) and _MOTION_LORA.search(str(v.get("lora", ""))) and not re.search(r"repair", str(v.get("lora", "")), re.IGNORECASE):
+                    for key in ("strength", "strengthTwo"):
+                        if isinstance(v.get(key), (int, float)):
+                            v[key] = round(v[key] * factor, 3)
+        elif isinstance(n, dict) and str(n.get("class_type", "")).startswith("LoraLoader"):
             name = str(n.get("inputs", {}).get("lora_name", ""))
             if _MOTION_LORA.search(name) and not re.search(r"repair", name, re.IGNORECASE):
                 for key in ("strength_model", "strength_clip"):
                     if isinstance(n["inputs"].get(key), (int, float)):
                         n["inputs"][key] = round(n["inputs"][key] * factor, 3)
     return wf
+
+
+def _power_lora_entries(wf: dict):
+    """The switched-on LoRAs in the workflow's rgthree "Power Lora Loader" boxes."""
+    for n in wf.values():
+        if isinstance(n, dict) and str(n.get("class_type", "")).startswith("Power Lora Loader"):
+            for v in (n.get("inputs") or {}).values():
+                if isinstance(v, dict) and v.get("on") and v.get("lora") and isinstance(v.get("strength"), (int, float)):
+                    yield v
+
+
+def power_loras(wf: dict) -> list[tuple[str, float]]:
+    return list({str(v["lora"]): float(v["strength"]) for v in _power_lora_entries(wf)}.items())
+
+
+def set_power_loras(wf: dict, strengths: dict) -> dict:
+    """Give the named LoRAs these strengths; LoRAs not named keep the workflow's own."""
+    for v in _power_lora_entries(wf):
+        if v["lora"] in strengths:
+            v["strength"] = strengths[v["lora"]]
+            if isinstance(v.get("strengthTwo"), (int, float)):
+                v["strengthTwo"] = strengths[v["lora"]]
+    return wf
+
+
+def fit_power_loras(wf: dict, installed: list[str]) -> dict:
+    """Fit the Power Lora Loader to what ComfyUI really has: a LoRA that is not installed is switched off, and one kept in another folder gets its real name."""
+    for v in list(_power_lora_entries(wf)):
+        real = installed_lora(str(v["lora"]), installed)
+        if real:
+            v["lora"] = real
+        else:
+            v["on"] = False
+    return wf
+
+
+def installed_lora(name: str, installed: list[str]) -> str:
+    """ComfyUI's own name for this LoRA file (the same file name in any folder counts), or "" when it is not installed."""
+    if name in installed:
+        return name
+    leaf = lambda x: re.split(r"[\\/]", x)[-1].lower()
+    return next((x for x in installed if leaf(x) == leaf(name)), "")
 
 
 def apply_video_settings(wf: dict, model: str, loras: list[tuple[str, float]]) -> dict:
@@ -633,7 +708,70 @@ def apply_video_settings(wf: dict, model: str, loras: list[tuple[str, float]]) -
     return wf
 
 
-async def animate(provider: dict, still: bytes, prompt: str, size: tuple[int, int], negative: str | None = None, motion_scale: float = 1.0) -> tuple[bytes, str]:
+_H3_VIDEO_NODES = ("MiniMaxH3ImageToVideo", "MiniMaxH3ReferenceToVideo")
+_H3_ASPECTS = [("1:1 (Square)", 1, 1), ("2:3 (Portrait Photo)", 2, 3), ("3:2 (Photo)", 3, 2), ("3:4 (Portrait Standard)", 3, 4), ("4:3 (Standard)", 4, 3),
+               ("9:16 (Portrait Widescreen)", 9, 16), ("16:9 (Widescreen)", 16, 9), ("21:9 (Ultrawide)", 21, 9)]      # the choices of ComfyUI's Resolution Selector node
+
+
+def _link_id(v) -> str:
+    """The node a wire comes from: ["761:763", 0] -> "761:763" (empty for a plain value)."""
+    return str(v[0]) if isinstance(v, list) and len(v) == 2 and isinstance(v[1], int) else ""
+
+
+def h3_boxes(wf: dict) -> dict:
+    """Find the boxes the app fills in a MiniMax H3 video workflow that keeps its settings in helper nodes (the usual "img2vid" layout): the prompt in a text box wired
+    into the Image-to-Video node ("prompt": the node id), the seed in a Seed node ("seed"), the picture shape in a Resolution Selector ("size") and the clip length in
+    the Timeline ("seconds"). Only what is found is returned. The workflow itself is never changed by this."""
+    nodes = {str(k): n for k, n in wf.items() if isinstance(n, dict) and isinstance(n.get("inputs"), dict)}
+    found: dict = {}
+    for n in nodes.values():
+        if n.get("class_type") in _H3_VIDEO_NODES:
+            i = n["inputs"]
+            t = nodes.get(_link_id(i.get("prompt")))
+            if t and isinstance(t["inputs"].get("value"), str) and "prompt" not in found:
+                found["prompt"] = _link_id(i["prompt"])
+            r = nodes.get(_link_id(i.get("width")))
+            if r and "aspect_ratio" in r["inputs"] and "size" not in found:
+                found["size"] = _link_id(i["width"])
+        elif n.get("class_type") == "RandomNoise":
+            sd = nodes.get(_link_id(n["inputs"].get("noise_seed")))
+            if sd and isinstance(sd["inputs"].get("seed"), (int, float)) and not isinstance(sd["inputs"].get("seed"), bool) and "seed" not in found:
+                found["seed"] = _link_id(n["inputs"]["noise_seed"])
+        elif n.get("class_type") == "H3Timeline":
+            d = n["inputs"].get("duration_seconds")
+            if isinstance(d, (int, float)) and not isinstance(d, bool) and d > 0:
+                found["seconds"] = float(d)
+                found["timeline"] = next(k for k, v in nodes.items() if v is n)
+    return found
+
+
+def script_example(wf: dict) -> str:
+    """The long, structured prompt that sits in such a workflow's prompt box (Subject Definitions, Summary, Shot 1...): the app uses it as the model answer for the
+    layout when it writes a new one. Empty when the box holds only a short plain prompt (or a {{placeholder}})."""
+    box = h3_boxes(wf).get("prompt")
+    text = str((wf.get(box) or {}).get("inputs", {}).get("value", "")) if box else ""
+    return text.strip() if len(text) >= 600 and "{{" not in text else ""
+
+
+def fill_h3_boxes(wf: dict, prompt: str, seed: int, size: tuple[int, int], seconds: float | None = None) -> dict:
+    """Put this clip's own values in the boxes of such a workflow: the prompt text, the seed, the picture's shape (the nearest aspect ratio in the Resolution Selector;
+    its megapixels and multiple stay as the workflow has them) and, when given, the clip length in the Timeline's seconds box. A box that already holds a {{placeholder}}
+    is left to the normal fill."""
+    b = h3_boxes(wf)
+    if "prompt" in b and "{{" not in str(wf[b["prompt"]]["inputs"].get("value", "")):
+        wf[b["prompt"]]["inputs"]["value"] = prompt
+    if "seed" in b:
+        wf[b["seed"]]["inputs"]["seed"] = int(seed)
+    if seconds and "timeline" in b:
+        wf[b["timeline"]]["inputs"]["duration_seconds"] = max(1, int(round(float(seconds))))
+    if "size" in b and size and size[0] and size[1]:
+        import math
+        name = min(_H3_ASPECTS, key=lambda a: abs(math.log((size[0] / size[1]) / (a[1] / a[2]))))[0]
+        wf[b["size"]]["inputs"]["aspect_ratio"] = name
+    return wf
+
+
+async def animate(provider: dict, still: bytes, prompt: str, size: tuple[int, int], negative: str | None = None, motion_scale: float = 1.0, seconds: float | None = None) -> tuple[bytes, str]:
     """Turn one still picture into a short looping clip with the ComfyUI video workflow (Settings -> Pictures -> Local -> Video workflow).
     The workflow gets {{ref1}} (the picture), {{prompt}}, {{negative}}, {{seed}}, {{width}}, {{height}}."""
     wf = (provider.get("video_workflow") or "").strip()
@@ -652,7 +790,12 @@ async def animate(provider: dict, still: bytes, prompt: str, size: tuple[int, in
             wf = json.dumps(scale_motion_loras(json.loads(wf), motion_scale))
         except ValueError:
             pass
-    p = {**provider, "workflow": wf, "workflow_ref": wf, "_video": True, "_size": size, "model": "", "timeout_s": 1800, "model_tweaks": {}}
+    p = {**provider, "workflow": wf, "workflow_ref": wf, "_video": True, "_size": size, "_seconds": seconds, "model": "", "timeout_s": 1800, "model_tweaks": {}}
+    try:
+        if h3_boxes(json.loads(wf)).get("prompt"):      # a prompt box holds a finished script: the words made for still pictures (eyes, teeth...) do not belong after it
+            p["extra_positive"] = p["extra_negative"] = ""
+    except ValueError:
+        pass
     await localrt.before_image(provider)
     with localrt.hold():
         data = await _comfyui(p, prompt, negative if negative is not None else "static, still image, blurry, distorted, text, watermark", "portrait", [(still, sniff(still)[1])], None)

@@ -149,11 +149,12 @@ function renderNarrative(streamText = null, scroll = "bottom") {   // scroll: "b
 }
 // "Writing…" / "Finished" indicator above the input box (the page does not follow the text while it is written)
 let genTimer = null;
-function genStatus(state, words = 0) {
+function genStatus(state, words = 0, label = "") {
   const el = $("genStatus"); clearTimeout(genTimer);
   if (!state) { el.classList.add("hidden"); return; }
   el.classList.remove("hidden"); el.className = "genstatus " + state;
-  el.innerHTML = state === "writing" ? `<span class="spin"></span> Writing… <small>${words} words so far. The page stays where your move starts; scroll whenever you like.</small>`
+  el.innerHTML = state === "writing" && label ? `<span class="spin"></span> ${esc(label)}`
+    : state === "writing" ? `<span class="spin"></span> Writing… <small>${words} words so far. The page stays where your move starts; scroll whenever you like.</small>`
     : `✓ <b>Finished writing</b> <small>${words} words</small> <button id="genJump">Jump to the end</button>`;
   if (state === "done") { $("genJump").onclick = () => { const b = $("narrative"); b.scrollTop = b.scrollHeight; genStatus(null); }; genTimer = setTimeout(() => genStatus(null), 20000); }
 }
@@ -401,7 +402,7 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
   // optimistic display of the player's line + streaming reply
   justOk = null;
   story.turns.push({ role: "user", text, ...(how ? { frame: how } : {}), ...(cmds.length ? { cmds, cmd_opts: cmdOpts } : {}), ...(roll ? { roll } : {}) });
-  let acc = "", failed = null, srvNote = "";
+  let acc = "", failed = null, srvNote = "", failBy = null;
   renderNarrative("", "anchor"); genStatus("writing", 0);
   try {
     const r = await fetch(`/api/stories/${story.id}/turn`, {
@@ -423,8 +424,9 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
         // while the reply streams: the picture counters are set to what the final redraw uses, so the pictures shown now are the ones that stay (no swapping), and only changed pieces are redrawn
         if (ev.t === "delta") { acc += ev.v; const ty = $("narrative").querySelector(".typing"); if (ty) { portraitSeed = story.turns.length; portraitCount = 0; newMoodSeen.clear(); patchStream(ty, md(stripState(acc))); } genStatus("writing", stripState(acc).split(/\s+/).filter(Boolean).length); }
         else if (ev.t === "done") story = ev.story;
-        else if (ev.t === "error") failed = ev.v;
+        else if (ev.t === "error") { failed = ev.v; failBy = ev.by || null; }
         else if (ev.t === "note") srvNote = ev.v;
+        else if (ev.t === "status" && ev.v === "remembering" && !acc) genStatus("writing", 0, "Picking memories…");
       }
     }
   } catch (e) { failed = e.message; }
@@ -441,7 +443,12 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
   setBusy(false); renderAll(failed ? false : true); refreshCache(); refreshArtSuggestions();
   if (failed) {   // after the final redraw, or it would wipe the message
     $("narrative").insertAdjacentHTML("beforeend", `<div class="err">${esc(failed.replace(/^BUDGET: /, ""))}</div>`);
+    if (failBy) offerOtherModel(failBy, [text, note, redraw, cmds, cmdOpts, roll, how]);
     $("narrative").scrollTop = $("narrative").scrollHeight;
+  }
+  if (!failed && override) {        // a one-off retry on another model: say so, as the story keeps its own narrator
+    const [p, m] = override.split("|"), own = story.models && story.models.story;
+    if (own && !(own.provider === p && own.model === m)) $("narrative").insertAdjacentHTML("beforeend", `<div class="hint">This reply was written by ${esc(m)}, for this move only. The story's narrator is still ${esc(own.model)} (change it in the model menu at the top, or turn on 💻 Local only).</div>`);
   }
   if (srvNote && !failed) $("narrative").insertAdjacentHTML("beforeend", `<div class="hint">${esc(srvNote)}</div>`);
   if (!failed) { genStatus("done", words); refreshTracker(); watchBackdrop(); watchNow(); wasAtBottom = false; if (narrativeAtBottom() && $("narrative").scrollHeight <= $("narrative").clientHeight + 40) maybeShowReplies(); }
@@ -453,6 +460,29 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
   if (failed && failed.startsWith("BUDGET:") && confirm(failed.slice(8) + "\n\nSend anyway, this once?")) { $("input").value = ""; return send(text, override, true, note, redraw, cmds, cmdOpts, roll, how); }
   if (window.matchMedia("(pointer: coarse)").matches) { if (document.activeElement === $("input")) $("input").blur(); }
   else $("input").focus();   // on a phone, focusing here would pop the keyboard up over the story the moment it finishes writing
+}
+// A move the online model refused (or failed on): offer the same move on another model, this computer's first. Only this one move is sent there;
+// the story keeps its own narrator. sendArgs: the arguments send() had, so the retry sends exactly the same move.
+function modelChoices(skip) {
+  const types = Object.fromEntries(((config && config.providers) || []).map((p) => [p.id, p.type]));
+  const list = (models || []).filter((m) => !(skip && m.provider === skip.provider && m.model === skip.model) && !/\(no models/.test(m.model));
+  const local = list.filter((m) => types[m.provider] === "ollama"), online = list.filter((m) => types[m.provider] !== "ollama");
+  const opts = (ms) => ms.map((m) => `<option value="${esc(m.provider + "|" + m.model)}">${esc(m.model)}</option>`).join("");
+  return { local, online, html: (local.length ? `<optgroup label="On this computer">${opts(local)}</optgroup>` : "") + (online.length ? `<optgroup label="Online">${opts(online)}</optgroup>` : "") };
+}
+function offerOtherModel(by, sendArgs) {
+  const ch = modelChoices(by);
+  if (!ch.local.length && !ch.online.length) return;
+  const head = by.refused ? `Try this move with another model? Only this move is sent to it; the story keeps its narrator.` : `Try this move with another model?`;
+  const quick = ch.local.length && !by.local ? `<button class="primary" data-om="${esc(ch.local[0].provider + "|" + ch.local[0].model)}">💻 Retry on this computer (${esc(ch.local[0].model)})</button>` : "";
+  $("narrative").insertAdjacentHTML("beforeend", `<div class="hint othermodel">${head}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">${quick}<select class="omSel">${ch.html}</select><button class="omGo">Retry with this model</button>
+    ${by.local ? "" : `<button class="omLocal" title="Every AI job of this story runs on this computer from now on">💻 Local only…</button>`}</div></div>`);
+  const box = $("narrative").lastElementChild;
+  const go = (v) => { if (busy || !v) return; box.remove(); $("input").value = ""; const [t, n, rd, c, co, ro, h] = sendArgs; send(t, v, false, n, rd, c, co, ro, h); };
+  box.querySelectorAll("[data-om]").forEach((b) => (b.onclick = () => go(b.dataset.om)));
+  box.querySelector(".omGo").onclick = () => go(box.querySelector(".omSel").value);
+  const lo = box.querySelector(".omLocal"); if (lo) lo.onclick = () => (typeof showLocalOnly === "function" ? showLocalOnly() : null);
 }
 // Rule check (story option): fetch the helper's verdict on the newest reply and show it under the reply.
 async function watchRuleCheck(i) {
@@ -710,6 +740,8 @@ function showPlayer(tab = "Avatar") {
       <div class="grid2" style="grid-template-columns:1fr 1fr">${field("gender", "Gender")}${field("age", "Age")}</div>
       ${field("appearance", "Appearance", 3)}${field("personality", "Personality", 3)}${field("background", "Background", 3)}
       ${field("abilities", "Abilities / stats / starting inventory", 3)}
+      <div><label>Short version for local models <small class="hint">(about 200 characters; <span id="avShortN">${(av.short || "").length}</span>/300)</small></label><textarea class="short" id="av_short" rows="2" maxlength="300" placeholder="Leave empty and it is made from the boxes above: name, gender, age and the first sentence of the look, personality and background.">${esc(av.short || "")}</textarea>
+      <p class="hint">An Ollama narrator with the layered prompt (💻 Local only) gets this instead of the whole sheet, to save room in its window.</p></div>
     </div>
     <div id="tabNotes" class="hidden">
       <label>User notes: standing instructions for the narrator</label>
@@ -763,11 +795,12 @@ function showPlayer(tab = "Avatar") {
     $("avBuild").disabled = false;
   };
   $("avGen").onclick = () => genAvatar(true);
+  $("av_short").oninput = () => { $("avShortN").textContent = $("av_short").value.length; };
   $("avRemove").onclick = async () => { story = await api(`/stories/${story.id}/avatar-image`, { method: "DELETE" }); refresh(); };
   $("mClose").onclick = closeModal;
   $("mSave").onclick = async () => {
     const avatar = {};
-    for (const k of ["name", "gender", "age", "appearance", "personality", "background", "abilities"]) avatar[k] = $("av_" + k).value;
+    for (const k of ["name", "gender", "age", "appearance", "personality", "background", "abilities", "short"]) avatar[k] = $("av_" + k).value;
     story = await api(`/stories/${story.id}/player`, { method: "PUT", body: { avatar, user_notes: $("uNotes").value, style: null } });      // (the narration style is saved in 📝 Story → Narration)
     closeModal(); renderAll();
   };
@@ -817,6 +850,7 @@ async function showSettings(tab = "AI", opts = {}) {
       <div id="aiPick"></div><div id="aiPickImg" class="hidden"></div>
       <div id="artStyleBox"></div>
       <div class="hint">${story ? "Saved for this story, and used as the starting choice for new stories." : "Used as the starting choice for new stories (open a story to change it for that story)."}</div>
+      <div class="actions" style="justify-content:flex-start"><button type="button" id="sGuide" title="The welcome guide: suggests a narrator and a picture maker for a story and this computer, and can restore a backup">🧭 Run the welcome guide again</button></div>
       <h3>Claude's thinking</h3>
       <div class="grid2">${field("Thinking", '<select id="sThink"><option value="off">Lowest available</option><option value="on">On (more tokens)</option></select>', "Extra private reasoning before replying. Costs output tokens.")}
         ${field("Effort", '<select id="sEffort"><option value="low">Low (recommended)</option><option value="medium">Medium</option><option value="high">High</option></select>', "Low keeps hidden thinking short.")}
@@ -880,6 +914,7 @@ async function showSettings(tab = "AI", opts = {}) {
       <div class="actions" style="justify-content:flex-start;margin-top:6px"><button id="rtRefresh">↻ Refresh</button><button id="rtFree" title="Unloads local text models and stops (or frees) ComfyUI right now">Free memory now</button></div>
       <h3>Text models (Ollama)</h3>
       <label class="chk top"><input type="checkbox" id="sLocal" ${config.local_mode ? "checked" : ""}><span><b>Local-model mode (steadier writing)</b><span class="hint">One switch for the app's own writing helpers, which cost no AI calls. With any model, online or local: removes the unfinished last sentence of a reply cut off by the length limit, closes unclosed italics, bold and picture tags, and tells the narrator which phrases it keeps repeating and when replies drift from the story's usual length. With Ollama models only (an online model gains nothing from them): keeps the prompt inside the model's window (dropping the oldest history if needed, and folding history into the summary sooner), forces clean JSON from the helper jobs, uses steadier sampling, runs helper jobs one at a time after the reply is written, fills the right-now card and scene-picture prompts without the AI (mood read from the words around a name when there is no portrait tag), and logs key events once every third reply. Turn it off to go back to normal.</span></span></label>
+      <div class="grid2">${field("Prompt for local models", `<select id="sLayout"><option value="layered" ${(config.local_layout || "layered") !== "classic" ? "selected" : ""}>Layered (recommended for small windows)</option><option value="classic" ${config.local_layout === "classic" ? "selected" : ""}>Classic (the same as online models)</option></select>`, "With Local-model mode on (or 💻 Local only in a story), an Ollama narrator gets a compact layered prompt: the story prompt and rules, the knowledge base, a short version of your character, the recent turns, then your move with the story's recent events, relationships, goal, three long-term memories, your notes and the knowledge base again at the end, where small models pay most attention.")}${field("Long-term memories", `<select id="sMemPick"><option value="ai" ${(config.memory_pick || "ai") === "ai" ? "selected" : ""}>Picked by the helper AI</option><option value="words" ${config.memory_pick === "words" ? "selected" : ""}>Matched by words (no AI call)</option></select>`, "Layered prompt: which three older events the narrator is reminded of each move. The narrator's model reads a shortlist and picks (one short question before each reply, reusing what it has already read); matching words is instant.")}<div></div></div>
       <label class="chk top"><input type="checkbox" id="sRtText" ${config.rt_text ? "checked" : ""}><span><b>Manage local text models automatically</b><span class="hint">When you open a story (or change its AI), its local model is loaded and ready, and local models no story is using are unloaded to free video memory. Turn off to leave Ollama alone.</span></span></label>
       <div class="grid2">${field("Unload an idle model after", `<input id="sKeep" value="${esc(config.keep_alive || "30m")}">`, "e.g. 10m, 30m, 2h. Ollama frees the model itself after this much time without a turn; it reloads automatically at your next turn.")}<div></div><div></div></div>
     </div>
@@ -976,6 +1011,7 @@ async function showSettings(tab = "AI", opts = {}) {
   $("sLan").onchange = lanFill; lanFill();
   $("sBugReport").onclick = () => showBugReport();
   $("sUpdNow").onclick = () => checkUpdates(true);
+  $("sGuide").onclick = () => { closeModal(); showWelcome(); };
   onModalClose = () => { applyTheme(config); onModalClose = null; };   // Cancel / click-away undoes the colour preview
   $("sBudAct").value = config.budget_action || "warn"; $("sCharMemSize").value = config.char_memory_size || "medium";
   api("/budget").then((b) => { $("sBudNow").textContent = `Spent so far: $${b.daily.spent.toFixed(2)} today` + (b.monthly.limit > 0 ? ` · $${b.monthly.spent.toFixed(2)} this month` : "") + " (estimated)."; }).catch(() => {});
@@ -990,6 +1026,7 @@ async function showSettings(tab = "AI", opts = {}) {
   }).catch(() => {});
   const bkDone = (j) => {
     $("bkRestoreNote").textContent = `Restored ${j.files} files (${j.stories} stories). Reloading…`;
+    localStorage.setItem("frAfterRestore", "1");     // after the reload the welcome guide checks the restored stories' AI still works here
     if (j.damaged) alert(`Restored ${j.files} files. ${j.damaged} file(s) in that backup were missing or damaged and were not restored; any copy you have now was left as it is.`);
     setTimeout(() => location.reload(), 1500);
   };
@@ -1070,7 +1107,7 @@ async function showSettings(tab = "AI", opts = {}) {
     config.sidebar_default_mode = $("sbDefault").value;
     const styleDir = styleBox ? styleBox.get() : null, styleChanged = !!styleBox && styleDir !== (config.default_art_direction || "");
     if (styleBox && (styleChanged || styleDir)) config.default_art_direction = styleDir;   // new stories start with it
-    config.local_mode = $("sLocal").checked; config.rt_text = $("sRtText").checked;
+    config.local_mode = $("sLocal").checked; config.rt_text = $("sRtText").checked; config.local_layout = $("sLayout").value; config.memory_pick = $("sMemPick").value;
     config.avatar_library = $("sAvLib").checked;
     config.lan_access = $("sLan").checked; if (isThisComputer()) config.lan_restart = $("sLanRestart").checked; config.update_check = $("sUpd").checked;
     config.keep_warm = $("sWarm").checked; config.keep_warm_hours = +$("sWarmH").value || 2;
@@ -1139,6 +1176,7 @@ function syncImageSelect() { // shows this story's picture maker (or the default
 }
 function syncModelSelect() { // the header menu shows this story's narrator model
   syncImageSelect();
+  if (typeof syncLocalOnly === "function") syncLocalOnly();
   const c = story && story.models && story.models.story, sel = $("modelSelect");
   if (!c) return;
   const v = `${c.provider}|${c.model}`;
@@ -1200,11 +1238,13 @@ async function retryTurn(model, note) {   // steps back, keeping the discarded r
 $("btnRetry").onclick = () => {
   if (busy || !story || !story.turns.length) return;
   modal(`<h2>Regenerate this reply</h2><p class="hint">Your move is sent again and the current reply is discarded (it is kept as an earlier attempt you can swap back to). Optionally say what should change; it is sent along with the request and is not saved in the story. If you describe a change, or the reply had a picture, the scene is drawn again from the new reply.</p>
-    <textarea id="rgNote" rows="3" placeholder="e.g. Shorter, more tension, keep the guard calmer… (leave empty to just try again)" autofocus></textarea>${KEEP_HTML}
+    <textarea id="rgNote" rows="3" placeholder="e.g. Shorter, more tension, keep the guard calmer… (leave empty to just try again)" autofocus></textarea>
+    <label class="hint" style="display:block;margin-top:6px">Model for this try <select id="rgModel"><option value="">The story's narrator${story.models && story.models.story ? " (" + esc(story.models.story.model) + ")" : ""}</option>${modelChoices(story.models && story.models.story).html}</select></label>
+    <div class="hint">Use another model when this one refused or would not write the scene. Only this reply is written by it; the story keeps its narrator.</div>${KEEP_HTML}
     <div class="actions"><button id="mClose">Cancel</button><button class="primary" id="rgGo">Regenerate</button></div>`);
   $("mClose").onclick = closeModal;
   restoreKeepTicks();
-  $("rgGo").onclick = () => retryTurn(undefined, $("rgNote").value.trim());
+  $("rgGo").onclick = () => retryTurn($("rgModel").value || undefined, $("rgNote").value.trim());
 };
 $("btnHome").onclick = showHome;
 bindTools();
@@ -1279,7 +1319,7 @@ async function checkUpdates(manual) {
     const list = await api("/stories");
     const last = localStorage.getItem("story");
     const id = list.find((s) => s.id === last) ? last : list[0] && list[0].id;
-    if (id) await openStory(id); else renderAll(false);
+    if (id && !localStorage.getItem("frAfterRestore")) await openStory(id); else renderAll(false);   // just restored: the welcome guide checks the AI before any story asks for it
     await showHome();   // start on the Home screen; the last story is already loaded behind it
   } finally { document.body.classList.remove("booting"); }   // the story screen stays hidden until Home is up, so it never flashes first
   if (config && config.update_check) setTimeout(() => checkUpdates(false), 1500);   // only when the player turned it on

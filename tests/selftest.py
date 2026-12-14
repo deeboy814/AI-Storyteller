@@ -920,12 +920,253 @@ def test_pack_hidden():
     check("and the second event becomes due after the first", beats.is_due(s, second, 2), second)
 
 
+def test_welcome():
+    """The welcome guide's examples and the restore that follows a reinstall."""
+    ex = {e["id"]: e for e in call("GET", "/api/examples")}
+    check("the bundled example story and example prompt are offered", ex.get("lantern-market", {}).get("kind") == "pack" and ex.get("lighthouse-keepers", {}).get("kind") == "prompt", list(ex))
+    pr = call("GET", "/api/examples/lighthouse-keepers/prompt")
+    check("the example prompt comes without its how-to-use note", pr["prompt"].startswith("## World") and "Copy everything below" not in pr["prompt"], pr["prompt"][:80])
+    s = call("POST", "/api/examples/lantern-market/import")
+    check("the example story package opens as a new story with its cast", client.get(f"/api/stories/{s['id']}").status_code == 200 and len(s.get("cast") or []) > 0, (s.get("title"), len(s.get("cast") or [])))
+    check("an unknown example is refused", client.post("/api/examples/nope/import").status_code == 404)
+    # finding the backups from an old app folder (data/backups/full below it)
+    old_app = DATA / "old-install"
+    shutil.copytree(store.DATA / "backups" / "full", old_app / "data" / "backups" / "full")
+    hit = call("GET", "/api/backup/find", params={"folder": str(old_app)})
+    check("backups are found from the old app folder", hit["dir"].endswith("full") and hit["backups"], hit)
+    name = next(b["name"] for b in hit["backups"] if not b["damaged"])
+    r = call("POST", f"/api/backup/saved/{name}/restore", params={"folder": hit["dir"]})
+    check("a backup found that way can be restored", r.get("files", 0) > 0, r)
+    check("nothing is found in a folder without backups", call("GET", "/api/backup/find", params={"folder": str(ROOT / "static")})["dir"] == "")
+    # a backup made on another computer names a backup folder that is not here: the restore keeps this install's folder
+    cfg = store.load_config()
+    here = cfg.get("backup_dir", "")
+    from app import backup as bk
+    old = dict(cfg, backup_dir="/no/such/folder/from-the-old-computer")
+    bk._restore_config(json.dumps(old).encode(), cfg)
+    check("a restore keeps this install's backup folder when the backup's folder is missing", store.load_config().get("backup_dir", "") == here, store.load_config().get("backup_dir"))
+    store.save_config(cfg)
+
+
+def test_layered():
+    """Local-only play: the one switch, and the layered prompt a local narrator gets (in the order the layers are meant to come)."""
+    cfg = store.load_config()
+    saved = json.loads(json.dumps(cfg))
+    cfg["providers"] = cfg["providers"] + [{"id": "local", "type": "ollama", "name": "Pretend Ollama", "base_url": "http://127.0.0.1:9", "api_key": ""}]
+    cfg.update(num_ctx=8192, max_tokens=1500, local_mode=False, memory_pick="ai", summarize_when=60, keep_recent=6)
+    store.save_config(cfg)
+    sid = new_story("Layers", "STORY-PROMPT: a harbour town. {user} is a smuggler.")
+    call("PUT", f"/api/stories/{sid}/models", json={"story": {"provider": "fake", "model": "m"}, "images": {"provider": "openai", "model": "gpt-image-2"}})
+    s = story(sid)
+    s["avatar"] = {"name": "Rook", "gender": "man", "age": "31", "appearance": "Lean, scarred hands, a grey coat. " + "Long description. " * 40,
+                   "personality": "Wry and careful. Hates debts.", "background": "Grew up on the docks."}
+    s["user_notes"] = "USER-NOTE: keep it gritty."
+    s["pinned_facts"] = ["PINNED: the lighthouse is dark."]
+    s["lore"] = {"on": True, "items": [{"id": "a1", "title": "Harbour Law", "keys": [], "text": "ALWAYS-LORE: no blades after dusk.", "always": True, "on": True, "priority": 5},
+                                       {"id": "b2", "title": "The Gull", "keys": ["gull"], "text": "GULL-LORE: a tavern run by Mara.", "always": False, "on": True, "priority": 5}]}
+    s["summary"] = ("SUMMARY OF STORY SO FAR\n\nSetting and status: SO-FAR-HEAD: Rook owes the harbour guild.\n\nEvents in order:\n"
+                    "1. MEM-ONE: Rook stole a ledger from the guild office.\n2. MEM-TWO: Mara promised Rook a room at the Gull.\n3. MEM-THREE: A storm sank the Heron.\n"
+                    "4. MEM-FOUR: Rook lost a dice game to Devin.\n5. MEM-FIVE: The guild posted a bounty.")
+    s["cast"] = [{"name": "Mara", "slug": "mara", "appearance": "", "bio": "", "moods": {},
+                  "events": [{"id": "e1", "when": "Turn 2", "turn": 3, "text": "TIMELINE-MARA: Mara hid Rook from the watch.", "auto": True}]},
+                 {"name": "Devin", "slug": "devin", "appearance": "", "bio": "", "moods": {}, "events": []}]
+    s["state"] = {"affinity": {"Mara": 64}}
+    s["turns"] = [{"role": "user", "text": "OLD-MOVE: I walk to the docks."}, {"role": "assistant", "text": "OLD-REPLY: Mara waves from the Gull."}]
+    store.save_story(s)
+
+    oll = next(p["id"] for p in store.load_config()["providers"] if p["type"] == "ollama")
+    r = call("POST", f"/api/stories/{sid}/local-only", json={"on": True, "model": "llama-test", "pictures": False, "goal": "GOAL-LINE: pay off the guild"})
+    s = story(sid)
+    check("Local only puts the narrator and every helper on the local model", all(s["models"][k] == {"provider": oll, "model": "llama-test"} for k in ("story", "recaps", "small", "replies")), s["models"])
+    check("Local only turns Local-model mode on and remembers the goal", store.load_config()["local_mode"] and s.get("local_goal", "").startswith("GOAL-LINE"), r["config"])
+    check("Local only keeps the story's earlier choices", (s.get("local_before") or {}).get("models", {}).get("story", {}).get("provider") == "fake", s.get("local_before"))
+
+    picks_asked = []
+
+    async def pick_spy(prov, model, system, messages, **kw):
+        if "Not a story turn" in messages[-1]["content"]:
+            picks_asked.append((providers.system_text(system), [dict(m) for m in messages], model))
+            return "2, 5"
+        return HELPER[0]
+    real_complete, providers.complete = providers.complete, pick_spy
+    before = len(ASKED)
+    out = client.post(f"/api/stories/{sid}/turn", json={"text": "NEW-MOVE: I ask Mara about the gull tavern."}).text
+    providers.complete = real_complete
+    if len(ASKED) == before:
+        check("a local-only turn is sent", False, out[-300:])
+        store.save_config(saved)
+        return
+    system, messages, limit = ASKED[before]
+    last = messages[-1]["content"]
+    check("layers 1-3: story prompt, knowledge base and a short character in the system prompt",
+          all(x in system for x in ("STORY-PROMPT", "ALWAYS-LORE", "THE PLAYER'S CHARACTER", "Rook (man, 31)")) and "GULL-LORE" not in system and "Long description. Long description. Long description." not in system, system[-900:])
+    check("the player's notes are not in the system prompt", "USER-NOTE" not in system and "PINNED:" not in system)
+    check("layer 4: the recent turns come before the new message", any("OLD-REPLY" in m["content"] for m in messages[:-1]) and "OLD-REPLY" not in last)
+    order = ["Narrator's turn", "THE PLAYER'S MOVE", "NEW-MOVE", "[Previous History", "SO-FAR-HEAD", "[Recent Events Timeline]", "TIMELINE-MARA", "[Character Relationships]", "Mara: affinity: 64",
+             "[Current Goal]", "GOAL-LINE", "[Long-term Memory", "<system_note>", "USER-NOTE", "PINNED:", "</system_note>", "[Knowledge Base, for this scene", "GULL-LORE"]
+    pos = [last.find(x) for x in order]
+    check("layers 5-10 come in order in the new message", all(p >= 0 for p in pos) and pos == sorted(pos), list(zip(order, pos)))
+    mem = last[last.find("[Long-term Memory"):last.find("<system_note>")]
+    check("the memory pick starts exactly like the reply request (so a local model reuses what it read)",
+          len(picks_asked) == 1 and picks_asked[0][0] == system and picks_asked[0][1][:-1] == messages[:-1] and picks_asked[0][2] == "llama-test", len(picks_asked))
+    check("long-term memory holds what the helper AI picked", "MEM-" in mem and mem.count("\n- ") <= 3, mem)
+    check("the always-on lore is not repeated at the end", "ALWAYS-LORE" not in last)
+    check("the narrator is given a reply length, and room is kept for it", "about 600 words" in last and last.rstrip().endswith("paragraphs.]") and limit >= 600 * 1.4, (last[-200:], limit))
+    call("POST", f"/api/stories/{sid}/local-only", json={"on": True, "model": "llama-test", "pictures": False, "length": "very_long"})
+    check("the Local only window sets the reply length", "about 900 words" in lay_last(sid), story(sid).get("local_length"))
+    check("the request ends by naming the move the reply must answer", last.rstrip().endswith("]") and "NEW-MOVE" in last[last.rfind("[Now write"):], last[-300:])
+    from app import layered as lay
+    probe = {**story(sid), "turns": story(sid)["turns"] + [{"role": "user", "text": "PROBE-MOVE: I knock."}]}
+    pl = lay.build(probe, store.load_config(), turn_notes="POINTS-NOTE: Perception +2.")[1][-1]["content"]
+    check("app notes for the move (points spent, dice) come after the move, marked as not the move",
+          pl.find("PROBE-MOVE") < pl.find("Notes from the app") < pl.find("POINTS-NOTE"), pl[:600])
+    check("the layered request fits the window", main._est_tokens(system) + main.OLLAMA_OVERHEAD + sum(main._est_tokens(m["content"]) + 6 for m in messages) + limit <= 8192)
+
+    c = store.load_config()
+    c["local_layout"] = "classic"
+    store.save_config(c)
+    before = len(ASKED)
+    client.post(f"/api/stories/{sid}/turn", json={"text": "Another move."})
+    check("Classic layout gives the usual prompt", len(ASKED) > before and "USER NOTES" in ASKED[before][0] and "[Previous History" not in ASKED[before][1][-1]["content"])
+    c["local_layout"] = "layered"
+    store.save_config(c)
+
+    pv = call("POST", f"/api/stories/{sid}/local-only/preview", json={"move": "PREVIEW-MOVE"})
+    check("the preview shows the layers without sending anything", "PREVIEW-MOVE" in pv["text"] and "[Previous History" in pv["text"] and pv["tokens"] > 0)
+    av = call("PUT", f"/api/stories/{sid}/player", json={"avatar": {"name": "Rook", "short": "SHORT-ME: a wry dock smuggler."}, "user_notes": ""})
+    call("PUT", f"/api/stories/{sid}/player", json={"avatar": {"name": "Rook"}, "user_notes": ""})
+    check("the Avatar's short version is kept by windows that do not show it", story(sid)["avatar"].get("short", "").startswith("SHORT-ME"), story(sid)["avatar"])
+    check("the short version is what the narrator gets", "SHORT-ME" in layered_system(sid))
+
+    call("POST", f"/api/stories/{sid}/local-only", json={"on": False})
+    s = story(sid)
+    check("switching Local only off puts the earlier choices back", s["models"].get("story", {}).get("provider") == "fake" and not s.get("local_only") and "local_before" not in s, s["models"])
+    check("switching it off puts Local-model mode back as it was", store.load_config()["local_mode"] is False)
+    store.save_config(saved)
+
+
+def lay_last(sid):
+    from app import layered
+    probe = {**story(sid), "turns": story(sid)["turns"] + [{"role": "user", "text": "A move."}]}
+    return layered.build(probe, store.load_config())[1][-1]["content"]
+
+
+def layered_system(sid):
+    from app import layered
+    return layered.build(story(sid), store.load_config())[0][0]["text"]
+
+
+def test_invent():
+    sid = new_story()
+    with_cast(sid)
+    HELPER[0] = json.dumps({"name": "Oren Vale", "appearance": "adult man, 40s, grey beard, leather apron", "personality": "Gruff, kind underneath.", "bio": "The keep's smith."})
+    r = call("POST", f"/api/stories/{sid}/cast/invent", json={"name": "", "appearance": "", "personality": "Shy and careful.", "idea": "a smith"})
+    check("Make up a character: fills only the empty boxes (and a name when there is none)",
+          r["fields"] == {"name": "Oren Vale", "appearance": "adult man, 40s, grey beard, leather apron", "bio": "The keep's smith."} and r["mentioned"] is False, r)
+    check("the idea and the story's world go to the model", "a smith" in SENT[-1][-1]["content"] and "A quiet keep" in SENT[-1][-1]["content"], SENT[-1][-1]["content"][:300])
+    r = call("POST", f"/api/stories/{sid}/cast/invent", json={"name": "Mara", "appearance": "old look", "fresh": True})
+    check("Make them all up again: writes new boxes but keeps the name, and knows the story mentions them",
+          "name" not in r["fields"] and r["fields"]["appearance"].startswith("adult man") and r["mentioned"] is True, r)
+    HELPER[0] = "Appearance: young woman, red braid, travel cloak\nPersonality: Bold.\nBio: A courier."
+    r = call("POST", f"/api/stories/{sid}/cast/invent", json={"name": "Ivy"})
+    check("a small model's plain 'Appearance: ...' lines are read too", r["fields"].get("appearance") == "young woman, red braid, travel cloak" and r["fields"].get("bio") == "A courier.", r)
+    HELPER[0] = "no idea"
+    check("a useless answer is an error, not empty boxes", client.post(f"/api/stories/{sid}/cast/invent", json={"name": "Ivy"}).status_code == 502)
+    # the opt-in: a character the story added without a look gets one made up after the reply
+    s = story(sid)
+    s["art"]["invent"] = True
+    s["cast"].append({"name": "Quill", "slug": "quill", "appearance": "", "bio": "", "events": [], "moods": {}, "alts": {}, "from_story": True})
+    s["cast"].append({"name": "Mine", "slug": "mine", "appearance": "", "bio": "", "events": [], "moods": {}, "alts": {}})
+    store.save_story(s)
+    HELPER[0] = json.dumps({"appearance": "adult, ink-stained fingers", "personality": "Nosy.", "bio": "Keeps the records."})
+    asyncio.run(main._invent_blank_chars(sid))
+    cast = {c["slug"]: c for c in story(sid)["cast"]}
+    check("with the switch on, a story-added character with no looks gets them made up (and is marked as made up)",
+          cast["quill"]["appearance"] == "adult, ink-stained fingers" and cast["quill"]["bio"] == "Keeps the records." and "appearance" in cast["quill"].get("invented", []), cast["quill"])
+    check("characters you made yourself are left alone", cast["mine"]["appearance"] == "", cast["mine"])
+    HELPER[0] = json.dumps({"appearance": "something else"})
+    asyncio.run(main._invent_blank_chars(sid))
+    check("a made-up look is not made up again", story(sid)["cast"][2]["appearance"] == "adult, ink-stained fingers")
+    s = story(sid)
+    s["art"]["invent"] = False
+    s["cast"].append({"name": "Pell", "slug": "pell", "appearance": "", "bio": "", "events": [], "moods": {}, "alts": {}, "from_story": True})
+    store.save_story(s)
+    asyncio.run(main._invent_blank_chars(sid))
+    check("with the switch off (the default) nothing is made up", story(sid)["cast"][-1]["appearance"] == "")
+    HELPER[0] = json.dumps({"name": "Bram", "appearance": "adult man, eyepatch", "personality": "Sly.", "bio": "A smuggler."})
+    r = call("POST", "/api/suggest", json={"kind": "character", "title": "T", "base_prompt": "A harbour town.", "character": {"name": "", "appearance": "tall"}, "cast": [{"name": "Ann"}]})
+    check("the story creator can make up a premade character's empty boxes", r["result"] == {"name": "Bram", "personality": "Sly.", "bio": "A smuggler."}, r)
+    HELPER[0] = "[]"
+
+
+def test_video():
+    from app import video_templates
+    # finished clips are found in the usual lists and in a save node that reports {"clip": "folder/name.mp4"}
+    check("finds a SaveVideo clip", images.video_outputs({"9": {"videos": [{"filename": "a.mp4", "subfolder": "x", "type": "output"}]}}) == [{"filename": "a.mp4", "subfolder": "x"}])
+    check("finds a clip a custom save node reports, but never outside the output folder",
+          images.video_outputs({"9": {"result": [{"clip": "clips/c_1.mp4"}, {"clip": "../up.mp4"}, {"clip": "/abs.mp4"}]}}) == [{"filename": "c_1.mp4", "subfolder": "clips"}])
+    # an img2vid-style workflow: the app fills the prompt box, seed, shape and length, and changes nothing else
+    wf = {"1": {"class_type": "PrimitiveStringMultiline", "inputs": {"value": "old prompt"}},
+          "2": {"class_type": "Resolution Selector", "inputs": {"aspect_ratio": "1:1 (Square)", "megapixels": 1}},
+          "3": {"class_type": "MiniMaxH3ImageToVideo", "inputs": {"prompt": ["1", 0], "width": ["2", 0], "height": ["2", 1]}},
+          "4": {"class_type": "Seed", "inputs": {"seed": 5}}, "5": {"class_type": "RandomNoise", "inputs": {"noise_seed": ["4", 0]}},
+          "6": {"class_type": "H3Timeline", "inputs": {"duration_seconds": 5}}}
+    check("finds the prompt, seed, shape and length boxes", images.h3_boxes(wf) == {"prompt": "1", "size": "2", "seed": "4", "seconds": 5.0, "timeline": "6"}, images.h3_boxes(wf))
+    out = images.fill_h3_boxes(json.loads(json.dumps(wf)), "new prompt", 42, (720, 1280), 10)
+    check("fills them for one clip (portrait picture -> 9:16, 10 seconds)",
+          out["1"]["inputs"]["value"] == "new prompt" and out["4"]["inputs"]["seed"] == 42 and out["2"]["inputs"]["aspect_ratio"].startswith("9:16")
+          and out["6"]["inputs"]["duration_seconds"] == 10 and out["2"]["inputs"]["megapixels"] == 1, out)
+    # Power Lora Loader: missing LoRAs are switched off, others get their real folder name and the slider strength
+    pl = {"7": {"class_type": "Power Lora Loader (rgthree)", "inputs": {"lora_1": {"on": True, "lora": "motion_a.safetensors", "strength": 1.0},
+                                                                         "lora_2": {"on": True, "lora": "gone.safetensors", "strength": 0.5}}}}
+    pl = images.fit_power_loras(pl, ["video/motion_a.safetensors"])
+    pl = images.set_power_loras(pl, {"video/motion_a.safetensors": 0.6})
+    check("LoRA sliders: installed ones keep their real name and take the slider, missing ones are switched off",
+          pl["7"]["inputs"]["lora_1"] == {"on": True, "lora": "video/motion_a.safetensors", "strength": 0.6} and pl["7"]["inputs"]["lora_2"]["on"] is False, pl)
+    # adults only
+    check("a stated adult age is read", video_templates.adult_age({"appearance": "Woman, 24, tall, dark hair"}) == "24")
+    check("an under-18 card is never adult", video_templates.is_minor({"appearance": "Girl, 16, school uniform"}) and video_templates.adult_age({"appearance": "Girl, 16"}) == "")
+    check("no stated age is not taken as adult", video_templates.adult_age({"appearance": "tall, dark hair"}) == "")
+    check("the subject line follows the character (a man too)", video_templates.subject_line("30", "Man, 30, 6'1\". Broad shoulders.", "", "male").startswith("An adult man aged 30. Broad"),
+          video_templates.subject_line("30", "Man, 30, 6'1\". Broad shoulders.", "", "male"))
+    # ready-made prompts: none are shipped, and a file needs the {{subject1}} slot to count
+    check("no ready-made prompts are shipped", not video_templates.load("missionary"))
+    video_templates.DIR.mkdir(parents=True, exist_ok=True)
+    video_templates.path_for("Test Pose").write_text("Scene. {{subject1}} smiles.", encoding="utf-8")
+    (video_templates.DIR / "no-slot.txt").write_text("No slot here", encoding="utf-8")
+    check("your own template file is used, and one without {{subject1}} is ignored",
+          video_templates.load("test pose") == "Scene. {{subject1}} smiles." and not video_templates.load("no slot"))
+    check("backups carry the video prompts, LoRA strengths and your templates",
+          "video_templates" in backup.DIRS and {"video_prompts.json", "video_lora_strengths.json"} <= set(backup.FILES))
+
+
+def test_refusals():
+    p = {"id": "svc", "name": "Service"}
+    try:
+        providers._maybe_refusal(400, json.dumps({"error": {"message": "Your request was flagged by our content policy."}}), p, "m1")
+        ok, e = False, None
+    except providers.Refusal as err:
+        ok, e = True, err
+    check("a 400 that names a content policy is a refusal, with the service's own words",
+          ok and e.provider_id == "svc" and e.model == "m1" and "flagged" in e.reason and "refused" in str(e), str(e))
+    try:
+        providers._maybe_refusal(400, json.dumps({"error": {"message": "max_tokens is too large"}}), p, "m1")
+        ok = True
+    except providers.Refusal:
+        ok = False
+    check("an ordinary bad request is not called a refusal", ok)
+    e = providers.Refusal(p, "m1")
+    check("a refusal with no reason says so, and never makes one up", e.reason == "" and "gave no reason" in str(e), str(e))
+
+
 TESTS = [("The code", test_code), ("Page and server match", test_page_calls), ("Saving", test_saving), ("Story turns", test_turns),
          ("Pictures and the picture bin", test_pictures), ("Backups", test_backups), ("World clock", test_clock),
          ("Draw sets", test_draw_sets), ("Story warnings", test_warnings), ("Local models' window", test_local_models),
          ("Claude's reply limit", test_reply_limit),
          ("Time-of-day story events", test_clock_events), ("Keeping the picture maker running", test_picture_maker),
-         ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden)]
+         ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden), ("Welcome guide", test_welcome),
+         ("Local-only play", test_layered), ("Making up characters", test_invent),
+         ("Video", test_video), ("Refused requests", test_refusals)]
 
 
 def run() -> int:
