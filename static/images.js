@@ -1184,6 +1184,8 @@ function videoSettingsHtml(cfg) {
       <label>Video workflow (the 🎬 Animate button): turns one picture into a short clip. <b>Leave it empty to use the built-in one for the video model chosen below</b> (MiniMax H3 or Wan 2.2, fitted to the files ComfyUI has). Your own needs {{ref1}} in a LoadImage node and a SaveVideo node. Also {{prompt}} {{negative}} {{seed}} {{width}} {{height}}</label>
       <textarea class="short" data-f="video_workflow" rows="5" placeholder="Empty = the built-in workflow for the chosen video model">${esc(p.video_workflow || "")}</textarea>
       <button class="startervideo" type="button">Insert Wan 2.2 workflow</button> <button class="startervideoh3" type="button">Insert MiniMax H3 workflow</button> <label class="btnlike wfimp" title="Import a workflow saved from ComfyUI (Export API / Save (API Format)). The app puts its placeholders in for you.">📂 Import workflow file…<input type="file" class="wfimport" data-kind="video" accept=".json,application/json" hidden></label><span class="hint wfnote"></span>
+      <label>AI for the ✨ draft button <small class="hint">(only used when you press ✨ Write a draft in the Animate window: the AI looks at the picture and writes a long prompt. Making a video never calls an AI by itself. Empty = the story's narrator)</small></label>
+      <select data-f="video_script_model"><option value="">The story's narrator AI</option>${p.video_script_model ? `<option value="${esc(p.video_script_model)}" selected>${esc(p.video_script_model.replace("|", ": "))}</option>` : ""}</select>
       <div class="grid2" style="grid-template-columns:2fr 1fr"><div><label>Video model <small class="hint">(a diffusion model in ComfyUI's models folder; empty = the one named in the workflow)</small></label>
         <select data-f="video_model"><option value="">Use the one in the workflow</option>${p.video_model ? `<option value="${esc(p.video_model)}" selected>${esc(p.video_model)}</option>` : ""}</select></div><div class="vmnote hint" style="align-self:end"></div></div>
       <label>Video LoRAs <small class="hint">(applied to every video; one per line: name @ strength | trigger words. The trigger words are filled in when you press Add and are added to the motion prompt)</small></label>
@@ -1198,6 +1200,7 @@ function videoSettingsHtml(cfg) {
         <label>Adult video workflow <small class="hint">(its own drop-in ComfyUI workflow for adult clips; empty = the everyday workflow above, or the built-in one)</small></label>
         <textarea class="short" data-f="video_nsfw_workflow" rows="5" placeholder="Empty = the everyday video workflow">${esc(p.video_nsfw_workflow || "")}</textarea>
         <button class="startervideo" type="button">Insert Wan 2.2 workflow</button> <button class="startervideoh3" type="button">Insert MiniMax H3 workflow</button> <label class="btnlike wfimp" title="Import a workflow saved from ComfyUI (Export API / Save (API Format)). The app puts its placeholders in for you.">📂 Import workflow file…<input type="file" class="wfimport" data-kind="video" accept=".json,application/json" hidden></label><span class="hint wfnote"></span>
+        <label>Clip length for adult videos <small class="hint">(seconds; used by a workflow that has a length box, such as img2vid. Default 10)</small></label><input type="number" min="2" max="30" step="1" data-f="video_nsfw_seconds" value="${esc(String(p.video_nsfw_seconds || 10))}" style="max-width:100px">
         <label>Adult video model</label><select data-f="video_nsfw_model"><option value="">Same as the everyday one</option>${p.video_nsfw_model ? `<option value="${esc(p.video_nsfw_model)}" selected>${esc(p.video_nsfw_model)}</option>` : ""}</select>
         <label>Adult video LoRAs <small class="hint">(replace the everyday video LoRAs; one per line: name @ strength | trigger words, filled in when you press Add)</small></label>
         <textarea class="short" data-f="video_nsfw_loras" rows="2" placeholder="empty = the everyday ones">${esc(p.video_nsfw_loras || "")}</textarea>
@@ -1229,6 +1232,13 @@ function bindVideoSettings(cfg) {
     const vid = o.models || [], rest = (o.all_models || []).filter((m) => !vid.includes(m));
     const modelOpts = (first, curv) => { const extra = curv && !vid.includes(curv) && !rest.includes(curv) ? [curv] : []; return `<option value="">${first}</option>` + (vid.length ? `<optgroup label="Video models">${vid.map((m) => opt(m, true)).join("")}</optgroup>` : "") + (rest.length ? `<optgroup label="Other models">${rest.map((m) => opt(m, true)).join("")}</optgroup>` : "") + extra.map((m) => opt(m, false)).join(""); };
     sel.innerHTML = modelOpts("Built-in default (MiniMax H3 if installed) / the one in the workflow", cur); sel.value = cur;
+    try {      // the AI that writes the video script: any writing AI that is set up
+      const mo = await api("/model-options"), ssel = q('[data-f="video_script_model"]'), scur = p.video_script_model || "";
+      ssel.innerHTML = `<option value="">The story's narrator AI</option>` + (mo.text || []).filter((x) => x.models && x.models.length && (x.local ? x.ready : x.has_key)).map((x) =>
+        `<optgroup label="${esc(x.name)}">${x.models.map((m) => `<option value="${esc(x.id + "|" + m.id)}">${esc(m.id)}</option>`).join("")}</optgroup>`).join("");
+      if (scur && ![...ssel.options].some((o) => o.value === scur)) ssel.insertAdjacentHTML("beforeend", `<option value="${esc(scur)}">${esc(scur.replace("|", ": "))}</option>`);
+      ssel.value = scur;
+    } catch (e) { /* the list stays as it was */ }
     const asel = ad && ad.querySelector('[data-f="video_nsfw_model"]'), acur = p.video_nsfw_model || "";
     if (asel) { asel.innerHTML = modelOpts("Same as the everyday one", acur); asel.value = acur; }
     const vl = o.video_loras || [], ol = (o.loras || []).filter((l) => !vl.includes(l)), lo = (l) => `<option value="${esc(l)}">${esc(l)}</option>`;

@@ -22,8 +22,9 @@ from pathlib import Path
 from . import store
 
 FORMAT = "storyteller-backup-1"
-DIRS = ("stories", "portraits", "images", "savepoints")
-FILES = ("avatars.json", "cast_library.json", "species_library.json", "usage.jsonl", "config.json", "videos.json", "videos_hidden.json")
+DIRS = ("stories", "portraits", "images", "video_templates", "savepoints")
+FILES = ("avatars.json", "cast_library.json", "species_library.json", "usage.jsonl", "config.json", "videos.json", "videos_hidden.json",
+         "video_prompts.json", "video_lora_strengths.json")
 NO_COMPRESS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
 ALLOWED = re.compile(r"^(" + "|".join(DIRS) + r")/.+|^(" + "|".join(map(re.escape, FILES)) + r"|backup-info\.json)$")
 
