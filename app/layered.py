@@ -35,7 +35,12 @@ SHORTLIST = 12             # candidates the helper AI chooses from
 # Size of each layer in characters for an 8192-token window; a bigger Context size gets more, up to twice as much.
 CAPS = {"story_so_far": 1200, "timeline": 1400, "relationships": 900, "goal": 700, "state": 1800, "memory_entry": 450, "lore_repeat": 1400, "lore": 3500}
 
-TURN_NOTE = ("[Narrator's turn. The player's move is below. Write the next part of the story now, in the format the story prompt asks for. "
+MOVE_HEAD = "=== THE PLAYER'S MOVE (this is what your reply answers) ==="
+APP_NOTES_HEAD = ("[Notes from the app for this move. They are background, not the player's move: follow them while you narrate what the player's move "
+                  "above leads to; do not make the reply about them.]")
+REMINDER = "[Now write the narrator's reply to the player's move: \"{move}\"]"
+
+TURN_NOTE = ("[Narrator's turn. The player's move comes next. Write the next part of the story now, in the format the story prompt asks for. "
              "Continue from the last reply; do not repeat it, and do not decide the player character's actions or words beyond what the move says.]")
 
 
@@ -361,14 +366,17 @@ def build(story: dict, cfg: dict | None = None, turn_notes: str = "", picks: lis
         picks = keyword_picks(story, pool)
     steady_notes = [n for n in (localfix.repeat_note(story), localfix.length_note(story)) if n] if steady else []
     pics = [x for x in (prompting.pictures_available(story), prompting.picture_reminder(story)) if x]
-    turn = "\n".join(x for x in (TURN_NOTE, turn_notes.strip(), *steady_notes) if x)
+    move = last["content"].strip()
+    app_notes = "\n\n".join(x for x in (turn_notes.strip(), *steady_notes) if x)
     final = [
-        turn,                                                                           # 5 (with this move's dice, beats, commands and style notes)
-        last["content"],                                                                # 6
+        TURN_NOTE,                                                                      # 5
+        MOVE_HEAD + "\n" + (move or "(no move)"),                                       # 6, labelled so a small model cannot mistake an app note for it
+        (APP_NOTES_HEAD + "\n" + app_notes) if app_notes else "",                       # this move's dice, beats, points, commands and style notes
         hist, *pics,                                                                    # 7 (and the pictures the narrator may show)
         memory_layer(pool, picks, c["memory_entry"]),                                   # 8
         notes_layer(story),                                                             # 9
-        lore_repeat(story, c["lore_repeat"]),                                           # 10, right before the reply
+        lore_repeat(story, c["lore_repeat"]),                                           # 10
+        (REMINDER.format(move=_cut(" ".join(move.split()), 400)) if move and not move.startswith("(") else ""),   # a last line, so the reply answers the move
     ]
     messages.append({"role": "user", "content": "\n\n".join(p for p in final if p)})
     sub = lambda t: t.replace("{{user}}", name).replace("{user}", name)
