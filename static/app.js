@@ -402,7 +402,7 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
   // optimistic display of the player's line + streaming reply
   justOk = null;
   story.turns.push({ role: "user", text, ...(how ? { frame: how } : {}), ...(cmds.length ? { cmds, cmd_opts: cmdOpts } : {}), ...(roll ? { roll } : {}) });
-  let acc = "", failed = null, srvNote = "";
+  let acc = "", failed = null, srvNote = "", failBy = null;
   renderNarrative("", "anchor"); genStatus("writing", 0);
   try {
     const r = await fetch(`/api/stories/${story.id}/turn`, {
@@ -424,7 +424,7 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
         // while the reply streams: the picture counters are set to what the final redraw uses, so the pictures shown now are the ones that stay (no swapping), and only changed pieces are redrawn
         if (ev.t === "delta") { acc += ev.v; const ty = $("narrative").querySelector(".typing"); if (ty) { portraitSeed = story.turns.length; portraitCount = 0; newMoodSeen.clear(); patchStream(ty, md(stripState(acc))); } genStatus("writing", stripState(acc).split(/\s+/).filter(Boolean).length); }
         else if (ev.t === "done") story = ev.story;
-        else if (ev.t === "error") failed = ev.v;
+        else if (ev.t === "error") { failed = ev.v; failBy = ev.by || null; }
         else if (ev.t === "note") srvNote = ev.v;
         else if (ev.t === "status" && ev.v === "remembering" && !acc) genStatus("writing", 0, "Picking memories…");
       }
@@ -443,7 +443,12 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
   setBusy(false); renderAll(failed ? false : true); refreshCache(); refreshArtSuggestions();
   if (failed) {   // after the final redraw, or it would wipe the message
     $("narrative").insertAdjacentHTML("beforeend", `<div class="err">${esc(failed.replace(/^BUDGET: /, ""))}</div>`);
+    if (failBy) offerOtherModel(failBy, [text, note, redraw, cmds, cmdOpts, roll, how]);
     $("narrative").scrollTop = $("narrative").scrollHeight;
+  }
+  if (!failed && override) {        // a one-off retry on another model: say so, as the story keeps its own narrator
+    const [p, m] = override.split("|"), own = story.models && story.models.story;
+    if (own && !(own.provider === p && own.model === m)) $("narrative").insertAdjacentHTML("beforeend", `<div class="hint">This reply was written by ${esc(m)}, for this move only. The story's narrator is still ${esc(own.model)} (change it in the model menu at the top, or turn on 💻 Local only).</div>`);
   }
   if (srvNote && !failed) $("narrative").insertAdjacentHTML("beforeend", `<div class="hint">${esc(srvNote)}</div>`);
   if (!failed) { genStatus("done", words); refreshTracker(); watchBackdrop(); watchNow(); wasAtBottom = false; if (narrativeAtBottom() && $("narrative").scrollHeight <= $("narrative").clientHeight + 40) maybeShowReplies(); }
@@ -455,6 +460,29 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
   if (failed && failed.startsWith("BUDGET:") && confirm(failed.slice(8) + "\n\nSend anyway, this once?")) { $("input").value = ""; return send(text, override, true, note, redraw, cmds, cmdOpts, roll, how); }
   if (window.matchMedia("(pointer: coarse)").matches) { if (document.activeElement === $("input")) $("input").blur(); }
   else $("input").focus();   // on a phone, focusing here would pop the keyboard up over the story the moment it finishes writing
+}
+// A move the online model refused (or failed on): offer the same move on another model, this computer's first. Only this one move is sent there;
+// the story keeps its own narrator. sendArgs: the arguments send() had, so the retry sends exactly the same move.
+function modelChoices(skip) {
+  const types = Object.fromEntries(((config && config.providers) || []).map((p) => [p.id, p.type]));
+  const list = (models || []).filter((m) => !(skip && m.provider === skip.provider && m.model === skip.model) && !/\(no models/.test(m.model));
+  const local = list.filter((m) => types[m.provider] === "ollama"), online = list.filter((m) => types[m.provider] !== "ollama");
+  const opts = (ms) => ms.map((m) => `<option value="${esc(m.provider + "|" + m.model)}">${esc(m.model)}</option>`).join("");
+  return { local, online, html: (local.length ? `<optgroup label="On this computer">${opts(local)}</optgroup>` : "") + (online.length ? `<optgroup label="Online">${opts(online)}</optgroup>` : "") };
+}
+function offerOtherModel(by, sendArgs) {
+  const ch = modelChoices(by);
+  if (!ch.local.length && !ch.online.length) return;
+  const head = by.refused ? `Try this move with another model? Only this move is sent to it; the story keeps its narrator.` : `Try this move with another model?`;
+  const quick = ch.local.length && !by.local ? `<button class="primary" data-om="${esc(ch.local[0].provider + "|" + ch.local[0].model)}">💻 Retry on this computer (${esc(ch.local[0].model)})</button>` : "";
+  $("narrative").insertAdjacentHTML("beforeend", `<div class="hint othermodel">${head}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-top:6px">${quick}<select class="omSel">${ch.html}</select><button class="omGo">Retry with this model</button>
+    ${by.local ? "" : `<button class="omLocal" title="Every AI job of this story runs on this computer from now on">💻 Local only…</button>`}</div></div>`);
+  const box = $("narrative").lastElementChild;
+  const go = (v) => { if (busy || !v) return; box.remove(); $("input").value = ""; const [t, n, rd, c, co, ro, h] = sendArgs; send(t, v, false, n, rd, c, co, ro, h); };
+  box.querySelectorAll("[data-om]").forEach((b) => (b.onclick = () => go(b.dataset.om)));
+  box.querySelector(".omGo").onclick = () => go(box.querySelector(".omSel").value);
+  const lo = box.querySelector(".omLocal"); if (lo) lo.onclick = () => (typeof showLocalOnly === "function" ? showLocalOnly() : null);
 }
 // Rule check (story option): fetch the helper's verdict on the newest reply and show it under the reply.
 async function watchRuleCheck(i) {
@@ -1210,11 +1238,13 @@ async function retryTurn(model, note) {   // steps back, keeping the discarded r
 $("btnRetry").onclick = () => {
   if (busy || !story || !story.turns.length) return;
   modal(`<h2>Regenerate this reply</h2><p class="hint">Your move is sent again and the current reply is discarded (it is kept as an earlier attempt you can swap back to). Optionally say what should change; it is sent along with the request and is not saved in the story. If you describe a change, or the reply had a picture, the scene is drawn again from the new reply.</p>
-    <textarea id="rgNote" rows="3" placeholder="e.g. Shorter, more tension, keep the guard calmer… (leave empty to just try again)" autofocus></textarea>${KEEP_HTML}
+    <textarea id="rgNote" rows="3" placeholder="e.g. Shorter, more tension, keep the guard calmer… (leave empty to just try again)" autofocus></textarea>
+    <label class="hint" style="display:block;margin-top:6px">Model for this try <select id="rgModel"><option value="">The story's narrator${story.models && story.models.story ? " (" + esc(story.models.story.model) + ")" : ""}</option>${modelChoices(story.models && story.models.story).html}</select></label>
+    <div class="hint">Use another model when this one refused or would not write the scene. Only this reply is written by it; the story keeps its narrator.</div>${KEEP_HTML}
     <div class="actions"><button id="mClose">Cancel</button><button class="primary" id="rgGo">Regenerate</button></div>`);
   $("mClose").onclick = closeModal;
   restoreKeepTicks();
-  $("rgGo").onclick = () => retryTurn(undefined, $("rgNote").value.trim());
+  $("rgGo").onclick = () => retryTurn($("rgModel").value || undefined, $("rgNote").value.trim());
 };
 $("btnHome").onclick = showHome;
 bindTools();
