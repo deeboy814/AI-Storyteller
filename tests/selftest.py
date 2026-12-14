@@ -981,10 +981,17 @@ def test_layered():
     check("Local only turns Local-model mode on and remembers the goal", store.load_config()["local_mode"] and s.get("local_goal", "").startswith("GOAL-LINE"), r["config"])
     check("Local only keeps the story's earlier choices", (s.get("local_before") or {}).get("models", {}).get("story", {}).get("provider") == "fake", s.get("local_before"))
 
-    HELPER[0] = '{"pick": [2]}'
+    picks_asked = []
+
+    async def pick_spy(prov, model, system, messages, **kw):
+        if "Not a story turn" in messages[-1]["content"]:
+            picks_asked.append((providers.system_text(system), [dict(m) for m in messages], model))
+            return "2, 5"
+        return HELPER[0]
+    real_complete, providers.complete = providers.complete, pick_spy
     before = len(ASKED)
     out = client.post(f"/api/stories/{sid}/turn", json={"text": "NEW-MOVE: I ask Mara about the gull tavern."}).text
-    HELPER[0] = "[]"
+    providers.complete = real_complete
     if len(ASKED) == before:
         check("a local-only turn is sent", False, out[-300:])
         store.save_config(saved)
@@ -992,14 +999,16 @@ def test_layered():
     system, messages, limit = ASKED[before]
     last = messages[-1]["content"]
     check("layers 1-3: story prompt, knowledge base and a short character in the system prompt",
-          all(x in system for x in ("STORY-PROMPT", "ALWAYS-LORE", "GULL-LORE", "THE PLAYER'S CHARACTER", "Rook (man, 31)")) and "Long description. Long description. Long description." not in system, system[-900:])
+          all(x in system for x in ("STORY-PROMPT", "ALWAYS-LORE", "THE PLAYER'S CHARACTER", "Rook (man, 31)")) and "GULL-LORE" not in system and "Long description. Long description. Long description." not in system, system[-900:])
     check("the player's notes are not in the system prompt", "USER-NOTE" not in system and "PINNED:" not in system)
     check("layer 4: the recent turns come before the new message", any("OLD-REPLY" in m["content"] for m in messages[:-1]) and "OLD-REPLY" not in last)
     order = ["Narrator's turn", "THE PLAYER'S MOVE", "NEW-MOVE", "[Previous History", "SO-FAR-HEAD", "[Recent Events Timeline]", "TIMELINE-MARA", "[Character Relationships]", "Mara: affinity: 64",
-             "[Current Goal]", "GOAL-LINE", "[Long-term Memory", "<system_note>", "USER-NOTE", "PINNED:", "</system_note>", "[Knowledge Base, for this scene]", "GULL-LORE"]
+             "[Current Goal]", "GOAL-LINE", "[Long-term Memory", "<system_note>", "USER-NOTE", "PINNED:", "</system_note>", "[Knowledge Base, for this scene", "GULL-LORE"]
     pos = [last.find(x) for x in order]
     check("layers 5-10 come in order in the new message", all(p >= 0 for p in pos) and pos == sorted(pos), list(zip(order, pos)))
     mem = last[last.find("[Long-term Memory"):last.find("<system_note>")]
+    check("the memory pick starts exactly like the reply request (so a local model reuses what it read)",
+          len(picks_asked) == 1 and picks_asked[0][0] == system and picks_asked[0][1][:-1] == messages[:-1] and picks_asked[0][2] == "llama-test", len(picks_asked))
     check("long-term memory holds what the helper AI picked", "MEM-" in mem and mem.count("\n- ") <= 3, mem)
     check("the always-on lore is not repeated at the end", "ALWAYS-LORE" not in last)
     check("the request ends by naming the move the reply must answer", last.rstrip().endswith("]") and "NEW-MOVE" in last[last.rfind("[Now write"):], last[-300:])

@@ -6,7 +6,7 @@ at the end, next to where the model starts writing:
 
   system prompt
     1. the story prompt and the app's rules and guardrails (content setting, picture tags, status line...)
-    2. knowledge base: the story's lore entries that are always on or that the recent turns call up
+    2. knowledge base: the story's lore entries that are always on (kept unchanged from move to move, so the model can reuse its reading of it)
     3. the player's character, in about 200 characters
   messages
     4. the recent turns, back and forth (since the memory summary; the oldest go first when the window is full)
@@ -15,9 +15,10 @@ at the end, next to where the model starts writing:
     6. the player's move
     7. [Previous History]: [Story So Far], [Recent Events Timeline] (from the characters' key events), [Character Relationships],
        [Current Goal] and [Current State] (the side panel, inventory, levels...)
-    8. three entries from long-term memory, picked for this moment by the helper AI (or by matching words, when it is off or fails)
+    8. three entries from long-term memory, picked for this moment by the narrator's model in a short question that starts exactly like the
+       reply request, so the model reuses its reading (or by matching words, when it is off or fails)
     9. <system_note> the player's own notes and pinned facts </system_note>
-   10. the knowledge base entries the scene calls up, again
+   10. the knowledge base entries the recent turns call up
   11. the reply
 
 Most of what happens in a story is kept with the characters (their key events), so the timeline and the long-term memory are built from
@@ -33,7 +34,7 @@ PICKS = 3                  # long-term memory entries per move
 SHORTLIST = 12             # candidates the helper AI chooses from
 
 # Size of each layer in characters for an 8192-token window; a bigger Context size gets more, up to twice as much.
-CAPS = {"story_so_far": 1200, "timeline": 1400, "relationships": 900, "goal": 700, "state": 1800, "memory_entry": 450, "lore_repeat": 1400, "lore": 3500}
+CAPS = {"story_so_far": 1200, "timeline": 1400, "relationships": 900, "goal": 700, "state": 1800, "memory_entry": 450, "lore_repeat": 3000, "lore": 3500}
 
 MOVE_HEAD = "=== THE PLAYER'S MOVE (this is what your reply answers) ==="
 APP_NOTES_HEAD = ("[Notes from the app for this move. They are background, not the player's move: follow them while you narrate what the player's move "
@@ -88,9 +89,12 @@ def avatar_layer(story: dict) -> str:
 
 # ---------------- knowledge base (the story's lore entries) ----------------
 def lore_layer(story: dict, cap: int) -> str:
-    """Layer 2: always-on entries, then the ones the recent turns call up, in full."""
+    """Layer 2: the always-on entries, in full. Only those: this part of the prompt must not change from move to move, or a local model has to read
+    the whole story prompt again every turn instead of reusing what it read last time (the entries a scene calls up are in layer 10)."""
     rows, size = [], 0
     for it in lore.triggered(story):
+        if not it.get("always"):
+            continue
         line = _lore_line(it)
         if size + len(line) > cap and rows:
             break
@@ -99,16 +103,16 @@ def lore_layer(story: dict, cap: int) -> str:
 
 
 def lore_repeat(story: dict, cap: int) -> str:
-    """Layer 10: the entries the scene calls up (not the always-on ones, which sit at the top), again, shorter."""
+    """Layer 10: the entries the scene calls up (the always-on ones sit at the top), in full, right before the reply."""
     rows, size = [], 0
     for it in lore.triggered(story):
         if it.get("always"):
             continue
-        line = _cut(_lore_line(it), 400)
+        line = _lore_line(it)
         if size + len(line) > cap and rows:
             break
         rows.append(line); size += len(line)
-    return ("[Knowledge Base, for this scene]\n" + "\n".join(rows)) if rows else ""
+    return ("[Knowledge Base, for this scene: the story's own world notes; they are true]\n" + "\n".join(rows)) if rows else ""
 
 
 def _lore_line(it: dict) -> str:
@@ -292,24 +296,30 @@ def shortlist(story: dict, pool: list[dict]) -> list[int]:
     return picked
 
 
-PICK_SYSTEM = ("You help the narrator of an interactive story remember. You are given the current scene, the player's newest move and a numbered list "
-               "of older memories. Choose the {n} memories that matter most for what happens next: people, places, promises, items, injuries or secrets "
-               "the scene touches. Prefer memories the move or scene points to; never pick one only because it is recent. "
-               'Reply with ONLY JSON: {{"pick": [numbers]}}')
+PICK_ASK = ("[Not a story turn: a question from the app. Nothing here is shown to the player.] The player's next move will be: \"{move}\"\n"
+            "Before you write it, the app will remind you of {n} older memories. Which {n} of these matter most for what happens next (people, places, "
+            "promises, items, injuries or secrets the scene and the move touch)? Prefer the ones the move or scene points to, not just the newest.\n\n"
+            "{listing}\n\nAnswer with only the {n} numbers, separated by commas, for example: 4, 9, 2")
 
 
-def pick_request(story: dict, pool: list[dict], ids: list[int]) -> tuple[str, list[dict]]:
+def pick_followup(story: dict, pool: list[dict], ids: list[int]) -> str:
+    """The last message of the memory-pick request, which otherwise starts exactly like the narrator's (so the model's cache of it is reused)."""
     turns = story.get("turns") or []
     move = prompting.move_text(turns[-1]) if turns and turns[-1]["role"] == "user" else ""
-    prev = next((t["text"] for t in reversed(turns[:-1]) if t["role"] == "assistant"), "")
     listing = "\n".join(f"{k + 1}. {_cut(pool[i]['text'], 300)}" for k, i in enumerate(ids))
-    user = f"CURRENT SCENE (the end of the last reply):\n{_cut(prev[-1500:], 1500)}\n\nPLAYER'S NEW MOVE:\n{_cut(move, 800)}\n\nMEMORIES:\n{listing}"
-    return PICK_SYSTEM.format(n=PICKS), [{"role": "user", "content": user}]
+    return PICK_ASK.format(move=_cut(" ".join(move.split()), 600), n=PICKS, listing=listing)
 
 
-def read_picks(j, ids: list[int]) -> list[int]:
-    """Pool indexes from the helper's answer {"pick": [n, ...]} (numbers as listed, from 1); bad numbers are skipped."""
-    raw = j.get("pick") if isinstance(j, dict) else j if isinstance(j, list) else None
+def read_picks(answer, ids: list[int]) -> list[int]:
+    """Pool indexes from the model's answer: "4, 9, 2", or JSON {"pick": [...]} / [...] (numbers as listed, from 1); bad numbers are skipped."""
+    if isinstance(answer, dict):
+        raw = answer.get("pick")
+    elif isinstance(answer, list):
+        raw = answer
+    else:
+        txt = str(answer or "")
+        m = re.search(r'"pick"\s*:\s*\[([^\]]*)\]', txt)
+        raw = re.findall(r"\d+", m.group(1) if m else txt)
     out = []
     for x in raw if isinstance(raw, list) else []:
         try:
