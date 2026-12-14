@@ -412,7 +412,7 @@ async def _layered_request(story: dict, cfg: dict, prov: dict, model: str, notes
     ids = layered.shortlist(story, pool)
     try:
         probe = [dict(m) for m in messages]
-        if _fit_ollama(prov, system, probe, cfg, story)["error"]:
+        if _fit_ollama(prov, system, probe, cfg, story, layered.reply_tokens(story))["error"]:
             return system, messages
         usage.set_ctx(story.get("id"), "memory pick")
         ask = probe[:-1] + [{"role": "user", "content": layered.pick_followup(story, pool, ids)}]
@@ -451,7 +451,7 @@ def _reply_reserve(story: dict | None, window: int, max_reply: int) -> int:
     return max(min(max_reply, 1500), min(want, max_reply, window // 3))
 
 
-def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict | None = None) -> dict:
+def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict | None = None, want_reply: int = 0) -> dict:
     """Makes a narrator request fit an Ollama model's window, whether or not local mode is on. Ollama never reports an overfull request: it silently
     cuts it (for some models the whole story prompt, which the app puts in the oldest message), and a reply that fills the window makes it forget the
     start while still writing. So the oldest history is left out here (in place), room is kept for the reply, and the reply is limited to that room.
@@ -461,7 +461,11 @@ def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict
     if (prov or {}).get("type") != "ollama":
         return out
     window = int(cfg.get("num_ctx", 8192))
+    max_reply = max(max_reply, min(want_reply, window // 2))            # a reply-length target (layered prompt) may need more than Longest reply
+    out["max_tokens"] = max_reply
     reserve, floor = _reply_reserve(story, window, max_reply), min(max_reply, MIN_REPLY)
+    if want_reply:
+        reserve = max(reserve, min(want_reply, window // 2))           # keep room for a reply of the target length, leaving out older turns first
     fixed = _est_tokens(providers.system_text(system)) + OLLAMA_OVERHEAD
     size = lambda: fixed + sum(_est_tokens(m["content"]) + 6 for m in messages)
     count = len(messages)
@@ -1073,6 +1077,7 @@ class LocalOnlyIn(BaseModel):
     goal: str | None = None         # the player's own [Current Goal] line (None = leave unchanged)
     num_ctx: int | None = None      # Context size (app-wide), when the window changes it
     memory_pick: str | None = None  # "ai" | "words"
+    length: str | None = None       # reply length for the layered prompt: "" (the story's narration style, else long) | medium | long | very_long
 
 
 LOCAL_ROLES = ("story", "recaps", "small", "replies")
@@ -1085,6 +1090,8 @@ def set_local_only(sid: str, body: LocalOnlyIn):
     s, cfg = _story(sid), store.load_config()
     if body.goal is not None:
         s["local_goal"] = " ".join(body.goal.split())[:300]
+    if body.length is not None:
+        s["local_length"] = body.length if body.length in layered.LENGTHS else ""
     if body.memory_pick in ("ai", "words"):
         cfg["memory_pick"] = body.memory_pick
     if body.num_ctx:
@@ -7713,7 +7720,7 @@ async def turn(sid: str, body: TurnIn):
                     messages[-1]["content"] += "\n\n" + cmd_note
                 if rewrite and messages and messages[-1]["role"] == "user":
                     messages[-1]["content"] += "\n\n" + rewrite
-            fit = _fit_ollama(prov, system, messages, cfg, story)
+            fit = _fit_ollama(prov, system, messages, cfg, story, layered.reply_tokens(story) if _layered_on(cfg, prov, story) else 0)
             if fit["error"]:
                 yield _sse({"t": "error", "v": fit["error"]})
                 return

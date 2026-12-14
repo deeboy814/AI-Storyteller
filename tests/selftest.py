@@ -1011,6 +1011,9 @@ def test_layered():
           len(picks_asked) == 1 and picks_asked[0][0] == system and picks_asked[0][1][:-1] == messages[:-1] and picks_asked[0][2] == "llama-test", len(picks_asked))
     check("long-term memory holds what the helper AI picked", "MEM-" in mem and mem.count("\n- ") <= 3, mem)
     check("the always-on lore is not repeated at the end", "ALWAYS-LORE" not in last)
+    check("the narrator is given a reply length, and room is kept for it", "about 600 words" in last and last.rstrip().endswith("paragraphs.]") and limit >= 600 * 1.4, (last[-200:], limit))
+    call("POST", f"/api/stories/{sid}/local-only", json={"on": True, "model": "llama-test", "pictures": False, "length": "very_long"})
+    check("the Local only window sets the reply length", "about 900 words" in lay_last(sid), story(sid).get("local_length"))
     check("the request ends by naming the move the reply must answer", last.rstrip().endswith("]") and "NEW-MOVE" in last[last.rfind("[Now write"):], last[-300:])
     from app import layered as lay
     probe = {**story(sid), "turns": story(sid)["turns"] + [{"role": "user", "text": "PROBE-MOVE: I knock."}]}
@@ -1040,6 +1043,12 @@ def test_layered():
     check("switching Local only off puts the earlier choices back", s["models"].get("story", {}).get("provider") == "fake" and not s.get("local_only") and "local_before" not in s, s["models"])
     check("switching it off puts Local-model mode back as it was", store.load_config()["local_mode"] is False)
     store.save_config(saved)
+
+
+def lay_last(sid):
+    from app import layered
+    probe = {**story(sid), "turns": story(sid)["turns"] + [{"role": "user", "text": "A move."}]}
+    return layered.build(probe, store.load_config())[1][-1]["content"]
 
 
 def layered_system(sid):

@@ -39,6 +39,9 @@ async function showLocalOnly() {
       <div><label>Long-term memories</label><select id="loPick"><option value="ai" ${(config.memory_pick || "ai") === "ai" ? "selected" : ""}>Picked by the local model</option><option value="words" ${config.memory_pick === "words" ? "selected" : ""}>Matched by words (faster)</option></select>
         <p class="hint">Each move the narrator is reminded of three older events. Picking them is one short question to the local model before each reply; it reuses what the model has already read, so it adds only a few seconds.</p></div>
     </div>
+    <label>Narration length</label>
+    <select id="loLen">${[["", "As this story's narration style says (long when it says nothing)"], ["medium", "Medium: about 350 words"], ["long", "Long: about 600 words"], ["very_long", "Very long: about 900 words"]].map(([v, t]) => `<option value="${v}" ${(story.local_length || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select>
+    <p class="hint">Small models stop early unless they are told how much to write, so the narrator is given this target every move, and room is kept in its window for a reply that long (older turns are left out first). Longer replies take longer to write.</p>
     <label class="chk top"><input type="checkbox" id="loPics" ${comfy && comfy.ready && comfyModel ? "checked" : "disabled"}><span><b>Draw pictures locally too</b><span class="hint">${comfy && comfy.ready && comfyModel ? "With your local picture maker (ComfyUI), using the model chosen under 🖼 Art → Picture makers. A local narrator and local pictures share the graphics card." : `ComfyUI is not ready${comfy && comfy.error ? ": " + esc(comfy.error.replace(/\.$/, "")) : ""}. Pictures keep using this story's picture maker${(story.models && story.models.images) ? ` (${esc(story.models.images.provider)})` : ""}; an online one sends picture prompts out. Pick one in the header's picture list.`}</span></span></label>
     <label>Current goal <small class="hint">(optional: shown to the narrator under [Current Goal], with the story's active quests)</small></label>
     <input id="loGoal" maxlength="300" value="${esc(story.local_goal || "")}" placeholder="e.g. Find out who burned the archive before the festival ends">
@@ -51,7 +54,7 @@ async function showLocalOnly() {
     $("loNote").textContent = "Saving…";
     try {
       const body = { on: turnOn, model: $("loModel") ? $("loModel").value : "", pictures: !!($("loPics") && $("loPics").checked), goal: $("loGoal").value,
-        num_ctx: +$("loCtx").value, memory_pick: $("loPick").value };
+        num_ctx: +$("loCtx").value, memory_pick: $("loPick").value, length: $("loLen").value };
       const r = await api(`/stories/${story.id}/local-only`, { method: "POST", body });
       story = r.story; Object.assign(config, r.config);
       closeModal(); await loadModels(); renderAll(); runtimeSelect();
