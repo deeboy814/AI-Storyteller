@@ -396,28 +396,36 @@ def _layered_on(cfg: dict, prov: dict | None, story: dict | None = None) -> bool
             and cfg.get("local_layout", "layered") != "classic")
 
 
-async def _pick_memories(story: dict, cfg: dict) -> tuple[list[dict], list[int], str]:
-    """(pool, picked indexes, how) for the layered prompt's long-term memory: the small helper AI picks 3 from a shortlist matched by words; when it is
-    switched off, slow or gives nothing usable, the best word matches are used. Never stops a turn."""
-    _, shown = layered.previous_history(story, layered.caps(cfg))
+async def _layered_request(story: dict, cfg: dict, prov: dict, model: str, notes: str) -> tuple[list[dict], list[dict]]:
+    """The layered narrator request (layered.py), with its three long-term memories. With "picked by the AI", the narrator's own model picks them
+    from a shortlist in a request that starts exactly like the narrator's (same system prompt and turns, only the last message differs), so Ollama
+    reuses that part for the reply instead of reading the whole story prompt twice. When it is off, slow or gives nothing usable, the best word
+    matches are used. Never stops a turn."""
+    c = layered.caps(cfg)
+    _, shown = layered.previous_history(story, c)
     pool = layered.memory_pool(story, shown)
-    if len(pool) <= layered.PICKS:
-        return pool, list(range(len(pool))), "all"
-    if cfg.get("memory_pick", "ai") == "ai":
-        ids = layered.shortlist(story, pool)
-        try:
-            prov, model = _role(cfg, story, "small", "memory pick")
-            system, msgs = layered.pick_request(story, pool, ids)
-            out = await asyncio.wait_for(providers.complete(prov, model, system, msgs, temperature=0.1, max_tokens=60, num_ctx=cfg["num_ctx"],
-                                                            **{**_extras(cfg), "thinking": False}), 30)
-            got = layered.read_picks(_json_in(out), ids)
-            if got:
-                return pool, got, "ai"
-        except Exception:
-            pass
-        finally:
-            usage.set_ctx(story.get("id"), "story narration")
-    return pool, layered.keyword_picks(story, pool), "words"
+    build = lambda picks: layered.build(story, cfg, turn_notes=notes, picks=picks, pool=pool, steady=_steady_on(cfg))
+    picks = layered.keyword_picks(story, pool) if len(pool) > layered.PICKS else list(range(len(pool)))
+    system, messages = build(picks)
+    if len(pool) <= layered.PICKS or cfg.get("memory_pick", "ai") != "ai":
+        return system, messages
+    ids = layered.shortlist(story, pool)
+    try:
+        probe = [dict(m) for m in messages]
+        if _fit_ollama(prov, system, probe, cfg, story)["error"]:
+            return system, messages
+        usage.set_ctx(story.get("id"), "memory pick")
+        ask = probe[:-1] + [{"role": "user", "content": layered.pick_followup(story, pool, ids)}]
+        out = await asyncio.wait_for(providers.complete(prov, model, system, ask, temperature=0.1, max_tokens=40, num_ctx=cfg["num_ctx"],
+                                                        **{**_extras(cfg), "thinking": False, "narrator": True}), 60)
+        got = layered.read_picks(out, ids)
+        if got:
+            return build(got)
+    except Exception:
+        pass
+    finally:
+        usage.set_ctx(story.get("id"), "story narration")
+    return system, messages
 
 
 def _steady_on(cfg: dict) -> bool:
@@ -7694,10 +7702,9 @@ async def turn(sid: str, body: TurnIn):
                        "Write the reply again with these changes: " + body.note.strip()[:1500] + ")") if body.note.strip() else ""
             if _layered_on(cfg, prov, story):          # a local model: the layered prompt (layered.py), with long-term memories picked for this move
                 yield _sse({"t": "status", "v": "remembering"})
-                pool, picks, _how = await _pick_memories(story, cfg)
-                usage.set_ctx(sid, "story narration")
                 notes = "\n\n".join(x for x in (_hidden_notes(story, beats_note, pend_pts, roll, with_lore=False), cmd_note, rewrite.replace("the message above", "the player's move below")) if x)
-                system, messages = layered.build(story, cfg, turn_notes=notes, picks=picks, pool=pool, steady=_steady_on(cfg))
+                system, messages = await _layered_request(story, cfg, prov, model, notes)
+                usage.set_ctx(sid, "story narration")
             else:
                 built = prompting.build(story, beats_note=_hidden_notes(story, beats_note, pend_pts, roll), local=_steady_on(cfg))
                 usage.set_ctx(sid, "story narration", why=_cache_why(sid, built, cfg))
