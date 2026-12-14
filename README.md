@@ -20,7 +20,7 @@ What changed in each version is listed in [CHANGELOG.md](CHANGELOG.md).
 - **Cost anything itself.** The app is free. Online AIs and online picture services charge you directly, per use.
 - **Decide what content is allowed.** Your chosen AI service has its own rules and may refuse or filter some content. The app's adult setting only lets the narrator try; it can't override a provider's rules. Content involving anyone under 18 is never written.
 - **Work as a multiplayer or online game.** It is for one player. You can open it from your phone or tablet on your home network, but it is not a website for others.
-- **Run on macOS or phones.** It runs on **Linux (Ubuntu, well tested)** and **Windows 10/11 (new, not yet tested on a real Windows machine)**. The computer has to stay on while you play.
+- **Run on macOS or phones.** It runs on **Linux (Ubuntu, well tested)** and **Windows 10/11 (tested on a real Windows computer)**. The computer has to stay on while you play.
 - **Guarantee quality.** Story quality, how well rules and stats are followed, and picture quality depend on the AI and picture model you pick. Small local models are noticeably weaker than the big online ones.
 - **Make whole-app backups by itself** unless you turn that on (Settings → Libraries & backup). It does keep automatic copies of each story's text and settings (not of its pictures).
 
@@ -51,7 +51,7 @@ What changed in each version is listed in [CHANGELOG.md](CHANGELOG.md).
 3. **Start the app:** double-click **AI Storyteller** (or run `./launch.sh`). Your browser opens the app at `http://127.0.0.1:8000`. Everything stays on your computer.
 4. The **welcome guide** opens. Pick how you want to begin (restore a backup, try the example story, paste a story prompt, open a story package, or continue a story played elsewhere) and it suggests a narrator and, if you want pictures, a picture maker that suit that story and this computer. See [The welcome guide](#the-welcome-guide). The settings in [Before your first story](#before-your-first-story-settings-to-check) are worth a look afterwards.
 
-It runs on Linux (tested on Ubuntu) and Windows 10/11 (the Windows scripts have not yet been tried on a real Windows machine; if something fails, see Troubleshooting and please report it). It needs **Python 3.10 or newer**. To remove the desktop icon later run `./uninstall.sh` (Windows: `uninstall.bat`); your stories are not touched.
+It runs on Linux (tested on Ubuntu) and Windows 10/11 (tested on a real Windows computer; if something fails, see Troubleshooting and please report it). It needs **Python 3.10 or newer**. To remove the desktop icon later run `./uninstall.sh` (Windows: `uninstall.bat`); your stories are not touched.
 
 Want to see a finished story package? Import `examples/Example Story Package - The Lantern Market.zip` with **📦 Open a story package**: a complete, playable tour of the app's story features (prompt, openings, cast with pictures, outfits, character sheets and generic characters, species, places, a short video, trackers, dice, timed story beats, lore, a world clock, items, command buttons, endings and a starter character) whose prompt carries `GUIDE:` notes saying where each feature is and how to try it; `examples/lantern-market/HOW-TO-BUILD-A-STORY-PACKAGE.md` walks through building your own. Or paste `examples/the-lighthouse-keepers.md` (a small original story prompt) into **New story**; `examples/story-prompt-template.md` explains how to write your own.
 
@@ -353,7 +353,7 @@ The **📚 Library** button on the Home screen (and the Cast window's *From the 
 
 ### Species
 
-🖼 Art → **Species & makers…** lists every species of the open story (Human too). The first picture drawn of a species becomes its reference, and **🎨 Redraw the reference** draws four typical members to pick from. Each species also has these options, all optional, all added to the picture prompts of every member (portraits, scene pictures, the right-now card and reference redraws):
+🖼 Art → **Species & makers…** lists every species of the open story (Human too). The first picture drawn of a species becomes its reference, and **🎨 Draw** draws four typical members to pick from. Each species also has these options, all optional, all added to the picture prompts of every member (portraits, scene pictures, the right-now card and reference redraws):
 
 | Option | What it does |
 |---|---|
