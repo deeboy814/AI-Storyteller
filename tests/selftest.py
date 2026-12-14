@@ -1056,13 +1056,56 @@ def layered_system(sid):
     return layered.build(story(sid), store.load_config())[0][0]["text"]
 
 
+def test_invent():
+    sid = new_story()
+    with_cast(sid)
+    HELPER[0] = json.dumps({"name": "Oren Vale", "appearance": "adult man, 40s, grey beard, leather apron", "personality": "Gruff, kind underneath.", "bio": "The keep's smith."})
+    r = call("POST", f"/api/stories/{sid}/cast/invent", json={"name": "", "appearance": "", "personality": "Shy and careful.", "idea": "a smith"})
+    check("Make up a character: fills only the empty boxes (and a name when there is none)",
+          r["fields"] == {"name": "Oren Vale", "appearance": "adult man, 40s, grey beard, leather apron", "bio": "The keep's smith."} and r["mentioned"] is False, r)
+    check("the idea and the story's world go to the model", "a smith" in SENT[-1][-1]["content"] and "A quiet keep" in SENT[-1][-1]["content"], SENT[-1][-1]["content"][:300])
+    r = call("POST", f"/api/stories/{sid}/cast/invent", json={"name": "Mara", "appearance": "old look", "fresh": True})
+    check("Make them all up again: writes new boxes but keeps the name, and knows the story mentions them",
+          "name" not in r["fields"] and r["fields"]["appearance"].startswith("adult man") and r["mentioned"] is True, r)
+    HELPER[0] = "Appearance: young woman, red braid, travel cloak\nPersonality: Bold.\nBio: A courier."
+    r = call("POST", f"/api/stories/{sid}/cast/invent", json={"name": "Ivy"})
+    check("a small model's plain 'Appearance: ...' lines are read too", r["fields"].get("appearance") == "young woman, red braid, travel cloak" and r["fields"].get("bio") == "A courier.", r)
+    HELPER[0] = "no idea"
+    check("a useless answer is an error, not empty boxes", client.post(f"/api/stories/{sid}/cast/invent", json={"name": "Ivy"}).status_code == 502)
+    # the opt-in: a character the story added without a look gets one made up after the reply
+    s = story(sid)
+    s["art"]["invent"] = True
+    s["cast"].append({"name": "Quill", "slug": "quill", "appearance": "", "bio": "", "events": [], "moods": {}, "alts": {}, "from_story": True})
+    s["cast"].append({"name": "Mine", "slug": "mine", "appearance": "", "bio": "", "events": [], "moods": {}, "alts": {}})
+    store.save_story(s)
+    HELPER[0] = json.dumps({"appearance": "adult, ink-stained fingers", "personality": "Nosy.", "bio": "Keeps the records."})
+    asyncio.run(main._invent_blank_chars(sid))
+    cast = {c["slug"]: c for c in story(sid)["cast"]}
+    check("with the switch on, a story-added character with no looks gets them made up (and is marked as made up)",
+          cast["quill"]["appearance"] == "adult, ink-stained fingers" and cast["quill"]["bio"] == "Keeps the records." and "appearance" in cast["quill"].get("invented", []), cast["quill"])
+    check("characters you made yourself are left alone", cast["mine"]["appearance"] == "", cast["mine"])
+    HELPER[0] = json.dumps({"appearance": "something else"})
+    asyncio.run(main._invent_blank_chars(sid))
+    check("a made-up look is not made up again", story(sid)["cast"][2]["appearance"] == "adult, ink-stained fingers")
+    s = story(sid)
+    s["art"]["invent"] = False
+    s["cast"].append({"name": "Pell", "slug": "pell", "appearance": "", "bio": "", "events": [], "moods": {}, "alts": {}, "from_story": True})
+    store.save_story(s)
+    asyncio.run(main._invent_blank_chars(sid))
+    check("with the switch off (the default) nothing is made up", story(sid)["cast"][-1]["appearance"] == "")
+    HELPER[0] = json.dumps({"name": "Bram", "appearance": "adult man, eyepatch", "personality": "Sly.", "bio": "A smuggler."})
+    r = call("POST", "/api/suggest", json={"kind": "character", "title": "T", "base_prompt": "A harbour town.", "character": {"name": "", "appearance": "tall"}, "cast": [{"name": "Ann"}]})
+    check("the story creator can make up a premade character's empty boxes", r["result"] == {"name": "Bram", "personality": "Sly.", "bio": "A smuggler."}, r)
+    HELPER[0] = "[]"
+
+
 TESTS = [("The code", test_code), ("Page and server match", test_page_calls), ("Saving", test_saving), ("Story turns", test_turns),
          ("Pictures and the picture bin", test_pictures), ("Backups", test_backups), ("World clock", test_clock),
          ("Draw sets", test_draw_sets), ("Story warnings", test_warnings), ("Local models' window", test_local_models),
          ("Claude's reply limit", test_reply_limit),
          ("Time-of-day story events", test_clock_events), ("Keeping the picture maker running", test_picture_maker),
          ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden), ("Welcome guide", test_welcome),
-         ("Local-only play", test_layered)]
+         ("Local-only play", test_layered), ("Making up characters", test_invent)]
 
 
 def run() -> int:

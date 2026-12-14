@@ -1693,6 +1693,7 @@ class ArtIn(BaseModel):
     auto: bool = False
     portraits: bool = True
     newchar: bool = False               # opt-in: the narrator flags new named characters (hidden tag) so art can be offered
+    invent: bool = False                # opt-in: characters the story adds without a description get a made-up look (and personality and bio when empty)
     now_card: bool = False              # opt-in: the side panel shows who the player is talking to (picture, mood, clothing) in place of the avatar
     now_pic: str = "portrait"           # the card's picture: "portrait" (their saved picture for the mood) or "live" (a new picture each turn of what they are doing and wearing)
     dynamic_backdrop: bool = False      # opt-in (with auto_backdrop): dramatic moments (alarm, fire, battle...) get their own variant of the background
@@ -5666,6 +5667,123 @@ async def describe_character(sid: str, body: DescribeIn):
     return {"appearance": text}
 
 
+# ---------------- making up a character ----------------
+INVENT_FIELDS = ("name", "appearance", "personality", "bio")
+INVENT_LIMITS = {"name": 40, "appearance": 700, "personality": 300, "bio": 1000}
+INVENT_SYSTEM = (
+    "You invent a character for an interactive story. Make them fit the story's world, era, tone and rules, and make them specific and memorable, not generic. "
+    "Where the story already says something about them, keep to it; invent only what it does not say. Keep every box of the CURRENT SHEET that is filled in, "
+    "unchanged, and write only the empty ones. Fields: "
+    "'name' = a name that fits the world (only when the sheet has none); "
+    "'appearance' = one line of comma-separated visual details for a picture maker: apparent age (an adult unless the idea says otherwise), gender, build, hair, eyes, face, "
+    "usual clothing, one distinctive detail; safe for work, no personality or plot; "
+    "'personality' = one or two sentences: how they act and speak, what they want, one flaw; "
+    "'bio' = 2 to 4 sentences: who they are in this world, where they come from, what they do now, and one hook the story can use. "
+    'Reply with ONLY JSON: {"name": "...", "appearance": "...", "personality": "...", "bio": "..."}.')
+
+
+def _invent_parse(out: str) -> dict:
+    """The made-up fields from a model's answer: JSON, or (small local models) "Appearance: ..." lines."""
+    j = _json_in(out or "")
+    if isinstance(j, list) and j and isinstance(j[0], dict):
+        j = j[0]
+    if not isinstance(j, dict):
+        j = {}
+        for line in (out or "").splitlines():
+            m = re.match(r"\s*[*\-#\s]*(name|appearance|looks?|personality|bio|background)\s*[*]*\s*[:=]\s*(.+)", line, re.IGNORECASE)
+            if m:
+                key = {"look": "appearance", "looks": "appearance", "background": "bio"}.get(m.group(1).lower(), m.group(1).lower())
+                j.setdefault(key, m.group(2).strip().strip('"*'))
+    return {k: " ".join(str(j.get(k) or "").split())[:n].strip(' "') for k, n in INVENT_LIMITS.items()}
+
+
+async def _invent(cfg: dict, s: dict | None, world: str, cur: dict, idea: str, about: str, others: list[str], purpose: str,
+                  prov_model: tuple | None = None) -> dict:
+    """One text-model call that makes up the empty boxes of a character sheet from the story's world. Returns only the boxes that were empty."""
+    prov, model = prov_model or _role(cfg, s, "recaps", purpose)
+    small = (prov or {}).get("type") == "ollama"      # a local model has a small window: send it less of the story prompt
+    world = world[:2500 if small else 7000]
+    user = (f"THE STORY:\n{world or '(no story prompt: invent something that suits the idea)'}\n\n"
+            + (f"OTHER CHARACTERS (do not copy them): {', '.join(others[:15])}\n\n" if others else "")
+            + (f"WHAT THE STORY SAYS ABOUT THIS CHARACTER:\n{about[:1500 if small else 3000]}\n\n" if about else "")
+            + (f"THE PLAYER'S IDEA FOR THIS CHARACTER: {idea}\n\n" if idea else "")
+            + f"CURRENT SHEET (keep what is filled in; write the empty boxes):\n{json.dumps(cur, ensure_ascii=False)}")
+    out = await providers.complete(prov, model, INVENT_SYSTEM, [{"role": "user", "content": user}], temperature=0.85, max_tokens=900,
+                                   num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
+    got = _invent_parse(out)
+    fields = {k: got[k] for k in INVENT_FIELDS if not (cur.get(k) or "").strip() and got.get(k)}
+    if not fields:
+        raise HTTPException(502, "The text model did not make up a character. Try again" + (" (small local models sometimes need a second go)." if small else "."))
+    return fields
+
+
+def _story_world(s: dict) -> str:
+    """The story as the character maker sees it: title, short description, the art setting and the story prompt."""
+    parts = [s.get("title") or "", s.get("description") or "", (s.get("art") or {}).get("setting") or "",
+             (s.get("base_prompt") or "").replace("{user}", prompting.player_name(s))]
+    return "\n\n".join(p.strip() for p in parts if p and p.strip())
+
+
+class InventIn(BaseModel):
+    name: str = ""
+    appearance: str = ""
+    personality: str = ""
+    bio: str = ""
+    idea: str = ""          # the player's own one-line idea ("a grumpy old blacksmith with a secret")
+    fresh: bool = False     # True: write every box new (the name is kept); False: keep what is typed and fill only the empty boxes
+
+
+@app.post("/api/stories/{sid}/cast/invent")
+async def invent_character(sid: str, body: InventIn):
+    """Make up a character's looks, personality and bio (and a name, when there is none) to fit this story: for someone the story has not described,
+    or a new character from scratch. One text-model call; nothing is saved, the player reviews the boxes first."""
+    s, cfg = _story(sid), store.load_config()
+    name = " ".join(body.name.split())[:40]
+    cur = {"name": name, **{k: "" if body.fresh else str(getattr(body, k) or "").strip()[:1500] for k in ("appearance", "personality", "bio")}}
+    about = _context_about(s, name) if name else ""
+    others = [c["name"] for c in s.get("cast") or [] if c["name"].lower() != name.lower()] + [prompting.player_name(s)]
+    fields = await _invent(cfg, s, _story_world(s), cur, " ".join(body.idea.split())[:300], about, others, "make up a character")
+    return {"fields": fields, "mentioned": bool(about)}
+
+
+async def _invent_blank_chars(sid: str) -> None:
+    """Opt-in (art.invent): characters the story added to the cast without saying how they look get a made-up look (and personality and bio, when those are
+    empty too), from the story's world and what it says about them. One helper call per character, at most two per reply; failures are silent."""
+    try:
+        s, cfg = _story(sid), store.load_config()
+        if not (s.get("art") or {}).get("invent"):
+            return
+        todo = [c for c in s.get("cast") or [] if c.get("from_story") and not c.get("invent_tried") and not (c.get("appearance") or "").strip() and not c.get("moods")][:2]
+        for c in todo:
+            cur = {"name": c["name"], **{k: str(c.get(k) or "").strip() for k in ("appearance", "personality", "bio")}}
+            others = [x["name"] for x in s.get("cast") or [] if x["slug"] != c["slug"]] + [prompting.player_name(s)]
+            try:
+                fields = await _invent(cfg, s, _story_world(s), cur, "", _context_about(s, c["name"]), others, "make up new characters", _role(cfg, s, "small", "make up new characters"))
+            except Exception:
+                fields = {}
+            fresh = _story(sid)
+            ch = next((x for x in fresh.get("cast") or [] if x["slug"] == c["slug"]), None)
+            if not ch:
+                continue
+            ch["invent_tried"] = True
+            made = []
+            for k, v in fields.items():
+                if k != "name" and v and not str(ch.get(k) or "").strip():      # never over what the player (or the story) wrote meanwhile
+                    ch[k] = v
+                    made.append(k)
+            if made:
+                ch["invented"] = made
+                _file_species(fresh, ch)
+            store.save_story(fresh)
+    except Exception:
+        pass
+
+
+async def _after_turn_chars(sid: str) -> None:
+    """After a reply: find new characters, then make up the looks the story did not give them (opt-in)."""
+    await _find_new_chars(sid)
+    await _invent_blank_chars(sid)
+
 class CandidatesIn(BaseModel):
     name: str
     appearance: str = ""
@@ -5697,6 +5815,7 @@ def _add_new_chars(story: dict, items: list[tuple[str, str]]) -> None:
         if not n or n.lower().startswith(("the ", "her ", "his ", "their ", "my ", "your ", "a ", "an ")) or re.search(r"['’]s ", n) or n.lower() in known or n.lower().split()[0] in known:
             continue
         ch = _ensure_char(story, n, look[:400])
+        ch["from_story"] = True              # added by the story itself: art.invent may make up a look the story did not give
         known.add(n.lower())
         _file_species(story, ch)
 
@@ -7795,7 +7914,7 @@ async def turn(sid: str, body: TurnIn):
             asyncio.create_task(_events_after_turn(saved["id"], len(saved["turns"]) - 1, saved["turns"][-1].get("ts")))
             if saved.get("rule_check"):
                 _check_tasks[saved["id"]] = asyncio.create_task(_rule_check(saved["id"], len(saved["turns"]) - 1, saved["turns"][-1].get("ts")))
-            asyncio.create_task(_find_new_chars(saved["id"]))
+            asyncio.create_task(_after_turn_chars(saved["id"]))
             asyncio.create_task(_fill_blank_species(saved["id"]))
             _note_cache_use(saved["id"], prov, model, cfg, use)
             yield _sse({"t": "done", "story": saved})
@@ -9296,7 +9415,7 @@ async def compare_apply(sid: str, body: CompareApplyIn):
     _start_auto_backdrop(saved["id"])
     _start_now(saved["id"])
     asyncio.create_task(_events_after_turn(saved["id"], len(saved["turns"]) - 1))
-    asyncio.create_task(_find_new_chars(saved["id"]))
+    asyncio.create_task(_after_turn_chars(saved["id"]))
     asyncio.create_task(_fill_blank_species(saved["id"]))
     return saved
 
@@ -10127,6 +10246,8 @@ class SuggestIn(BaseModel):
     cast: list[dict] = []
     provider: str | None = None
     model: str | None = None
+    character: dict = {}     # kind "character": the card being made up (name, appearance, personality, bio); its empty boxes are filled
+    idea: str = ""
 
 
 @app.post("/api/suggest")
@@ -10151,6 +10272,12 @@ async def suggest(body: SuggestIn):
         if not schema:
             raise HTTPException(502, "The AI didn't return usable fields. Try again.")
         return {"result": schema}
+    if body.kind == "character":       # make up one premade character's empty boxes
+        ch = body.character or {}
+        cur = {k: " ".join(str(ch.get(k) or "").split())[:1500] for k in INVENT_FIELDS}
+        others = [str(c.get("name") or "").strip() for c in body.cast if str(c.get("name") or "").strip() and str(c.get("name")).strip().lower() != cur["name"].lower()]
+        world = "\n\n".join(x for x in (body.title.strip(), body.base_prompt.strip()) if x)
+        return {"result": await _invent(cfg, None, world, cur, " ".join(body.idea.split())[:300], "", others, "story creation help", (prov, model))}
     system = SUGGEST_SYSTEMS.get(body.kind)
     if not system:
         raise HTTPException(400, "Unknown kind")
