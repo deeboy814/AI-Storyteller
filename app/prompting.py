@@ -577,9 +577,12 @@ def _in_action_scene(story: dict) -> bool:
 
 def picture_reminder(story: dict) -> str:
     """A short per-turn reminder placed right before the narrator writes (the long rules sit far back and a long history of replies that
-    followed the listed moods pulls the narrator toward repeating them). Only for stories with "Ask for exact moods" and/or "Scene picture most turns" on, or with Places pictures."""
+    followed the listed moods pulls the narrator toward repeating them). Sent whenever the story has pictured characters (the portrait rule alone was being skipped), and for "Ask for exact moods", "Scene picture most turns" or Places pictures."""
     art = story.get("art") or {}
     lines = []
+    if art.get("portraits", True) and any(c.get("moods") and not c.get("generic") for c in story.get("cast") or []):
+        lines.append("Put a portrait tag [[Name/mood]] on its own line directly above the first line of each listed character who speaks or reacts in this reply "
+                     "(only characters listed in PICTURES AVAILABLE, only their listed moods).")
     if art.get("exact_moods") and art.get("portraits", True) and any(c.get("moods") for c in story.get("cast") or []):
         lines.append("In each portrait tag name the character's exact feeling. A listed mood that is only close does not count: "
                      "for teasing, mischievous or smug do not use a smile mood; for worried or anxious do not use fear; for shocked, flustered or stunned do not use surprise; "
