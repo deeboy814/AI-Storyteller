@@ -22,8 +22,9 @@ from pathlib import Path
 from . import store
 
 FORMAT = "storyteller-backup-1"
-DIRS = ("stories", "portraits", "images", "savepoints")
-FILES = ("avatars.json", "cast_library.json", "species_library.json", "usage.jsonl", "config.json", "videos.json", "videos_hidden.json")
+DIRS = ("stories", "portraits", "images", "video_templates", "savepoints")
+FILES = ("avatars.json", "cast_library.json", "species_library.json", "usage.jsonl", "config.json", "videos.json", "videos_hidden.json",
+         "video_prompts.json", "video_lora_strengths.json")
 NO_COMPRESS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm"}
 ALLOWED = re.compile(r"^(" + "|".join(DIRS) + r")/.+|^(" + "|".join(map(re.escape, FILES)) + r"|backup-info\.json)$")
 
@@ -256,6 +257,33 @@ def run_auto(cfg: dict, force: bool = False) -> dict | None:
         return info
 
 
+_SKIP = {STORE, "stories", "portraits", "images", "thumbs", "savepoints", "picture_bin", "videos", ".venv", ".git", "node_modules", "__pycache__"}
+
+
+def _has_backups(d: Path) -> bool:
+    try:
+        return d.is_dir() and any(NAME.match(f.name) and f.is_file() for f in d.iterdir())
+    except OSError:
+        return False
+
+
+def find_dir(start: str, depth: int = 4) -> Path | None:
+    """The folder that holds backups, starting from what the player typed: the folder itself, the usual places inside an app folder
+    (full/, backups/full/, data/backups/full/), then a short search of the folders below it."""
+    root = Path(start.strip().strip('"').strip("'")).expanduser()
+    if not root.is_dir():
+        return None
+    for d in (root, root / "full", root / "backups" / "full", root / "data" / "backups" / "full"):
+        if _has_backups(d):
+            return d
+    for here, dirs, _files in os.walk(root):
+        level = len(Path(here).relative_to(root).parts)
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP and not d.startswith(".")) if level < depth else []
+        if _has_backups(Path(here)):
+            return Path(here)
+    return None
+
+
 def saved_path(cfg: dict, name: str) -> Path:
     path = backup_dir(cfg) / name
     if not NAME.match(name) or not path.is_file():
@@ -347,6 +375,11 @@ def _restore_config(raw: bytes, current_cfg: dict) -> None:
         if not p.get("api_key"):
             p["api_key"] = old_keys.get(p["id"], "")
     new["rt_comfy_cmd"] = current_cfg.get("rt_comfy_cmd", "")
+    # A backup made on another computer (or before a reinstall) may name a backup folder that is not here: keep the one this install uses,
+    # so automatic backups do not start failing after a restore.
+    old_dir = (new.get("backup_dir") or "").strip()
+    if old_dir and not Path(old_dir).expanduser().is_dir():
+        new["backup_dir"] = current_cfg.get("backup_dir", "")
     store.save_config(new)
 
 

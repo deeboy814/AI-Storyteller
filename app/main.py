@@ -28,7 +28,8 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import appstatus, backup, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, rules, importer, localrt, picturebin, portrait_import, prompting, providers, savepoints, scrub, store, tracker, usage
+from . import video_templates
+from . import appstatus, backup, layered, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, rules, importer, localrt, picturebin, portrait_import, prompting, providers, savepoints, scrub, store, tracker, usage
 
 ROOT = Path(__file__).resolve().parent.parent
 # ---------------- keep-warm: refresh Claude's prompt cache while you're away ----------------
@@ -390,6 +391,44 @@ def _local_on(cfg: dict, prov: dict | None) -> bool:
     return bool(cfg.get("local_mode")) and (prov or {}).get("type") == "ollama"
 
 
+def _layered_on(cfg: dict, prov: dict | None, story: dict | None = None) -> bool:
+    """An Ollama narrator in local mode (or in a Local-only story) gets the layered prompt (layered.py), unless Settings → Local models says Classic."""
+    return ((prov or {}).get("type") == "ollama" and (bool(cfg.get("local_mode")) or bool((story or {}).get("local_only")))
+            and cfg.get("local_layout", "layered") != "classic")
+
+
+async def _layered_request(story: dict, cfg: dict, prov: dict, model: str, notes: str) -> tuple[list[dict], list[dict]]:
+    """The layered narrator request (layered.py), with its three long-term memories. With "picked by the AI", the narrator's own model picks them
+    from a shortlist in a request that starts exactly like the narrator's (same system prompt and turns, only the last message differs), so Ollama
+    reuses that part for the reply instead of reading the whole story prompt twice. When it is off, slow or gives nothing usable, the best word
+    matches are used. Never stops a turn."""
+    c = layered.caps(cfg)
+    _, shown = layered.previous_history(story, c)
+    pool = layered.memory_pool(story, shown)
+    build = lambda picks: layered.build(story, cfg, turn_notes=notes, picks=picks, pool=pool, steady=_steady_on(cfg))
+    picks = layered.keyword_picks(story, pool) if len(pool) > layered.PICKS else list(range(len(pool)))
+    system, messages = build(picks)
+    if len(pool) <= layered.PICKS or cfg.get("memory_pick", "ai") != "ai":
+        return system, messages
+    ids = layered.shortlist(story, pool)
+    try:
+        probe = [dict(m) for m in messages]
+        if _fit_ollama(prov, system, probe, cfg, story, layered.reply_tokens(story))["error"]:
+            return system, messages
+        usage.set_ctx(story.get("id"), "memory pick")
+        ask = probe[:-1] + [{"role": "user", "content": layered.pick_followup(story, pool, ids)}]
+        out = await asyncio.wait_for(providers.complete(prov, model, system, ask, temperature=0.1, max_tokens=40, num_ctx=cfg["num_ctx"],
+                                                        **{**_extras(cfg), "thinking": False, "narrator": True}), 60)
+        got = layered.read_picks(out, ids)
+        if got:
+            return build(got)
+    except Exception:
+        pass
+    finally:
+        usage.set_ctx(story.get("id"), "story narration")
+    return system, messages
+
+
 def _steady_on(cfg: dict) -> bool:
     """The code-side writing fixes (cut-off trim, format repair, variety and length notes) work with any provider, so the one switch turns them on everywhere."""
     return bool(cfg.get("local_mode"))
@@ -413,7 +452,7 @@ def _reply_reserve(story: dict | None, window: int, max_reply: int) -> int:
     return max(min(max_reply, 1500), min(want, max_reply, window // 3))
 
 
-def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict | None = None) -> dict:
+def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict | None = None, want_reply: int = 0) -> dict:
     """Makes a narrator request fit an Ollama model's window, whether or not local mode is on. Ollama never reports an overfull request: it silently
     cuts it (for some models the whole story prompt, which the app puts in the oldest message), and a reply that fills the window makes it forget the
     start while still writing. So the oldest history is left out here (in place), room is kept for the reply, and the reply is limited to that room.
@@ -423,7 +462,11 @@ def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict
     if (prov or {}).get("type") != "ollama":
         return out
     window = int(cfg.get("num_ctx", 8192))
+    max_reply = max(max_reply, min(want_reply, window // 2))            # a reply-length target (layered prompt) may need more than Longest reply
+    out["max_tokens"] = max_reply
     reserve, floor = _reply_reserve(story, window, max_reply), min(max_reply, MIN_REPLY)
+    if want_reply:
+        reserve = max(reserve, min(want_reply, window // 2))           # keep room for a reply of the target length, leaving out older turns first
     fixed = _est_tokens(providers.system_text(system)) + OLLAMA_OVERHEAD
     size = lambda: fixed + sum(_est_tokens(m["content"]) + 6 for m in messages)
     count = len(messages)
@@ -554,7 +597,7 @@ class ImportIn(BaseModel):
     keep_save: bool = True              # keep a copy of the finished import (savepoints.py), to fork new stories from it later without any AI work
 
 
-AVATAR_FIELDS = ("name", "gender", "age", "appearance", "personality", "background", "abilities")
+AVATAR_FIELDS = ("name", "gender", "age", "appearance", "personality", "background", "abilities", "short")   # short: the ~200-character version local models get
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 MAX_IMAGE = 8 * 1024 * 1024
 
@@ -693,9 +736,10 @@ def _clean_roll(r: dict | None) -> dict | None:
     return out
 
 
-def _hidden_notes(story: dict, beats_note: str, pend_pts: list, roll: dict | None) -> str:
-    """Everything the app adds invisibly to the player's move: due story beats, triggered lore, points the player spent, the dice outcome."""
-    return "\n\n".join(x for x in (beats_note, lore.note(story), statsheet.note(story), tracker.spent_note(story, pend_pts), rules.roll_note(roll) if roll else "") if x)
+def _hidden_notes(story: dict, beats_note: str, pend_pts: list, roll: dict | None, with_lore: bool = True) -> str:
+    """Everything the app adds invisibly to the player's move: due story beats, triggered lore, points the player spent, the dice outcome.
+    (The layered prompt has its own knowledge-base layers, so it leaves the lore out here.)"""
+    return "\n\n".join(x for x in (beats_note, lore.note(story) if with_lore else "", statsheet.note(story), tracker.spent_note(story, pend_pts), rules.roll_note(roll) if roll else "") if x)
 
 
 def _notification_events(s: dict, idx: int) -> bool:
@@ -1026,6 +1070,76 @@ def put_story_models(sid: str, body: ModelsIn):
     return s["models"]
 
 
+# ---------------- Local-only play: every AI job of a story on this computer, with the layered prompt ----------------
+class LocalOnlyIn(BaseModel):
+    on: bool
+    model: str = ""                 # the Ollama model for the narrator and the helpers ("" = keep the story's narrator if it is local, else the first one)
+    pictures: bool = True           # also draw with the local picture maker (ComfyUI), when one is set up
+    goal: str | None = None         # the player's own [Current Goal] line (None = leave unchanged)
+    num_ctx: int | None = None      # Context size (app-wide), when the window changes it
+    memory_pick: str | None = None  # "ai" | "words"
+    length: str | None = None       # reply length for the layered prompt: "" (the story's narration style, else long) | medium | long | very_long
+
+
+LOCAL_ROLES = ("story", "recaps", "small", "replies")
+
+
+@app.post("/api/stories/{sid}/local-only")
+def set_local_only(sid: str, body: LocalOnlyIn):
+    """One switch: on moves the narrator and every helper job of this story to one Ollama model (one model, so nothing swaps in and out of video
+    memory), pictures to ComfyUI when wanted, and turns Local-model mode on; the choices before are kept and put back when it is switched off."""
+    s, cfg = _story(sid), store.load_config()
+    if body.goal is not None:
+        s["local_goal"] = " ".join(body.goal.split())[:300]
+    if body.length is not None:
+        s["local_length"] = body.length if body.length in layered.LENGTHS else ""
+    if body.memory_pick in ("ai", "words"):
+        cfg["memory_pick"] = body.memory_pick
+    if body.num_ctx:
+        cfg["num_ctx"] = max(2048, min(int(body.num_ctx), 262144))
+    if body.on:
+        oll = next((p for p in cfg["providers"] if p["type"] == "ollama"), None)
+        if not oll:
+            raise HTTPException(400, "No Ollama service is set up. Install Ollama (ollama.com), then pull a model.")
+        cur = (s.get("models") or {}).get("story") or {}
+        model = body.model.strip() or (cur.get("model") if cur.get("provider") == oll["id"] else "")
+        if not model:
+            raise HTTPException(400, "Choose the local model to play with.")
+        if not s.get("local_only"):
+            s["local_before"] = {"models": dict(s.get("models") or {}), "local_mode": bool(cfg.get("local_mode"))}
+        models = dict(s.get("models") or {})
+        for r in LOCAL_ROLES:
+            models[r] = {"provider": oll["id"], "model": model}
+        if body.pictures:
+            comfy = next((p for p in cfg.get("image_providers", []) if p["type"] == "comfyui"), None)
+            if comfy and comfy.get("model"):
+                models["images"] = {"provider": comfy["id"], "model": comfy["model"]}
+        s["models"], s["local_only"] = models, True
+        cfg["local_mode"] = True
+        cfg["active"] = {"provider": oll["id"], "model": model}
+    elif s.get("local_only"):
+        before = s.pop("local_before", None) or {}
+        s["local_only"] = False
+        if before.get("models") is not None:
+            s["models"] = before["models"]
+        cfg["local_mode"] = bool(before.get("local_mode", cfg.get("local_mode")))
+    store.save_config(cfg)
+    store.save_story(s)
+    return {"story": s, "config": {k: cfg.get(k) for k in ("local_mode", "num_ctx", "memory_pick", "local_layout", "active")}}
+
+
+class LocalPreviewIn(BaseModel):
+    move: str = ""
+
+
+@app.post("/api/stories/{sid}/local-only/preview")
+def local_only_preview(sid: str, body: LocalPreviewIn):
+    """What the narrator would read for the next move with the layered prompt (long-term memories matched by words here; nothing is sent)."""
+    s, cfg = _story(sid), store.load_config()
+    text = layered.preview(s, cfg, body.move.strip())
+    return {"text": text, "tokens": _est_tokens(text), "window": int(cfg.get("num_ctx", 8192))}
+
+
 # ---------------- stories ----------------
 @app.get("/api/stories")
 def stories():
@@ -1216,7 +1330,12 @@ def style_presets():
 def update_player(sid: str, body: PlayerIn):
     """Save the player's Avatar sheet and User Notes. Both are sent to the model every turn."""
     s = _story(sid)
+    old_short = (s.get("avatar") or {}).get("short", "")
     s["avatar"] = {k: body.avatar.get(k, "").strip() for k in AVATAR_FIELDS if body.avatar.get(k, "").strip()}
+    if "short" not in body.avatar and old_short:          # a window that does not show the short version keeps it
+        s["avatar"]["short"] = old_short
+    if s["avatar"].get("short"):
+        s["avatar"]["short"] = s["avatar"]["short"][:layered.AVATAR_SHORT_MAX]
     s["user_notes"] = body.user_notes.strip()
     if body.style is not None:
         s["style"] = prompting.clean_style(body.style)
@@ -1575,6 +1694,7 @@ class ArtIn(BaseModel):
     auto: bool = False
     portraits: bool = True
     newchar: bool = False               # opt-in: the narrator flags new named characters (hidden tag) so art can be offered
+    invent: bool = False                # opt-in: characters the story adds without a description get a made-up look (and personality and bio when empty)
     now_card: bool = False              # opt-in: the side panel shows who the player is talking to (picture, mood, clothing) in place of the avatar
     now_pic: str = "portrait"           # the card's picture: "portrait" (their saved picture for the mood) or "live" (a new picture each turn of what they are doing and wearing)
     dynamic_backdrop: bool = False      # opt-in (with auto_backdrop): dramatic moments (alarm, fire, battle...) get their own variant of the background
@@ -1876,7 +1996,10 @@ def _model_family(name: str) -> str:
 
 def _is_anima(name: str) -> bool:
     """An Anima-family model (Anima and models made from it): Danbooru tags with Anima's own quality, rating and negative words, and a text encoder that also reads a short sentence."""
-    return bool(re.search(r"anima(?!gine)", name or "", re.IGNORECASE))
+    if re.search(r"anima(?!gine)", name or "", re.IGNORECASE):
+        return True
+    from . import catalog
+    return bool(name) and catalog.diffusion_kind(name) == "anima"      # a finetune with another name: told from the file's own layers
 
 
 def _face_ref_plan(prov: dict, ch: dict, mood: str, bare: bool, head: bool) -> dict | None:
@@ -4832,6 +4955,9 @@ class AnimateIn(BaseModel):
     motion: str = ""
     story: str = ""
     adult: bool | None = None      # None = decided from the picture's saved prompt and the motion words
+    lora_strengths: dict[str, float] | None = None      # the LoRA sliders (positions and finishes): a dict = use and remember it, None = use what is remembered
+    prompt: str | None = None      # the full video prompt the player typed: text = use it and keep it as this picture's default, "" = forget the saved one, None = use the saved one if there is one
+    style: str = ""                # "new" (ready-made / full prompts with the img2vid workflow), "older" (the 1.8.1 short prompt and workflow), "" = the setting (video_prompt_style)
 
 
 def _video_provider(cfg: dict) -> dict:
@@ -4896,7 +5022,8 @@ _ACT_MOODS = {"riding cowgirl", "riding reverse cowgirl", "missionary", "doggy-s
 def _pic_mood(clean: str) -> str:
     """The picture type from its file name: .../swallow-1794647056631.png -> "swallow"."""
     stem = Path(clean).stem
-    return re.sub(r"\s*\d+$", "", re.sub(r"-\d{9,}$", "", stem).replace("-", " ").strip().lower())
+    mood = re.sub(r"\s*\d+$", "", re.sub(r"-\d{9,}$", "", stem).replace("-", " ").strip().lower())
+    return "doggy-style" if mood == "doggy style" else mood      # the one type with a hyphen in its own name
 
 
 def _motion_scale(cfg_prov: dict, mood: str, choice: str) -> float:
@@ -4985,9 +5112,75 @@ async def _video_stock(prov: dict) -> tuple[str, str]:
     return json.dumps(wf), kind
 
 
+def _video_subject(s: dict | None, clean_url: str, limit: int = 200) -> str:
+    """"Name: looks" of the character a picture shows (empty for a scene or place picture)."""
+    for ch in (s or {}).get("cast", []):
+        meta = (ch.get("pic_meta") or {})
+        urls = [*(ch.get("moods") or {}).values(), *[u for lst in (ch.get("alts") or {}).values() for u in lst], *meta.keys()]
+        if clean_url in [u.split("?")[0] for u in urls]:
+            return f"{ch['name']}: " + _short(_full_appearance(s, ch), limit)
+    return ""
+
+
+SCRIPT_SYSTEM = (
+    "You write the text prompt for an image-to-video model (MiniMax H3). You are given the first frame as a picture, who is in it, what should happen, how long the clip is, "
+    "and an EXAMPLE of a finished prompt. Write a new prompt for THIS picture in exactly the same structure and with the same level of detail as the example: the same "
+    "opening lines, then Subject Definitions (one entry per person, with the she/her or he/his line), Summary, Retention Analysis, Detailed Description, "
+    "Overall Soundscape, then the numbered shots separated by HARD CUT TO, each with its time range, camera, the hand and limb notes in the same bracket style, the timed "
+    "moments, the Sound line and the closing 'No character speaks aloud. Subject 1 — NONE.' lines. The shot times must add up to exactly the clip length you are given. "
+    "The example is only a guide to layout and detail: its people, room, act and wording do NOT carry over. Describe only what THIS picture really shows (every person, "
+    "object, colour and detail that must stay unchanged goes into Retention Analysis) and animate what you are asked to animate, in the picture's own art style. "
+    "Everyone shown is an adult. If anyone in the picture looks younger than 18, reply with exactly the word CANNOT. "
+    "Reply with the finished prompt only: no commentary and no code fence.")
+
+
+def _still_for_vision(still: bytes) -> str | None:
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(still)).convert("RGB")
+        im.thumbnail((1024, 1024))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=88)
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return None
+
+
+async def _write_video_script(plan: dict) -> tuple[str | None, str]:
+    """For a workflow whose prompt box holds a long structured script (img2vid): an AI looks at the picture and writes a new script in that layout. The AI is the one chosen
+    under Picture makers → Video generation, else the story's narrator. Returns (script, "") or (None, why not): then the simple prompt is used instead."""
+    sc = plan.get("script")
+    if not sc:
+        return None, ""
+    s, cfg = plan.get("story"), store.load_config()
+    b64 = _still_for_vision(plan["still"])
+    if not b64:
+        return None, "the picture could not be read"
+    ask = (f"EXAMPLE (layout and level of detail only):\n<<<\n{sc['example']}\n>>>\n\nNow write the prompt for the attached picture.\n"
+           f"Clip length: {sc['seconds']:g} seconds.\n" + (f"Art style of the picture: {plan['direction']}.\n" if plan.get("direction") else "")
+           + (f"Who is in it (from the story): {plan['subject']}\n" if plan.get("subject") else "") + f"What should happen: {plan['motion'].strip().rstrip('.')}.\n")
+    try:
+        spec = str(plan["prov"].get("video_script_model") or "")
+        if "|" in spec and any(q["id"] == spec.split("|", 1)[0] for q in cfg["providers"]):
+            usage.set_ctx((s or {}).get("id"), "video script")
+            prov, model = _pick(cfg, *spec.split("|", 1))
+        else:
+            prov, model = _role(cfg, s, "story", "video script")
+        out = await providers.complete(prov, model, SCRIPT_SYSTEM, [{"role": "user", "content": ask, "pics": [("image/jpeg", b64)]}],
+                                       temperature=0.7, max_tokens=5000, num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
+    except Exception as e:
+        logging.getLogger("uvicorn.error").warning("Video script not written (%s); the simple prompt is used.", str(e)[:200])
+        return None, "the AI could not be reached"
+    out = re.sub(r"^```\w*\s*|\s*```$", "", (out or "").strip()).strip()
+    if "CANNOT" in out[:20] or len(out) < 800 or not re.search(r"Shot\s*1", out):
+        logging.getLogger("uvicorn.error").warning("Video script not usable (%d characters: %r); the simple prompt is used.", len(out), out[:160])
+        return None, f"{model} declined to write it"
+    return out, ""
+
+
 async def _video_prompt(s: dict | None, cfg: dict, prov: dict, clean_url: str, motion: str, adult: bool, kind: str) -> tuple[str, str]:
     """(prompt, negative) for a clip, built like the picture prompts: the story's art direction, who or what is in the picture, then the motion; for an adult clip the adult wording is added and words that forbid nudity leave the negative prompt."""
-    art = (await _art_with_setting(s, cfg)) if s else {}
+    art = dict((s or {}).get("art") or {})      # only what the story already has: making a video never calls a text AI
     direction = images.plain(art.get("direction") or "").strip().rstrip(".")
     subject = ""
     for ch in (s or {}).get("cast", []):
@@ -5080,7 +5273,164 @@ def _picture_is_adult(s: dict, cfg: dict, clean_url: str) -> bool:
     return _is_explicit(text, cfg)
 
 
-async def _animate_plan(body: AnimateIn) -> dict:
+def _pictured_character(s: dict | None, clean_url: str) -> dict | None:
+    """The character a picture shows (None for a scene or place picture)."""
+    for ch in (s or {}).get("cast", []):
+        urls = [*(ch.get("moods") or {}).values(), *[u for lst in (ch.get("alts") or {}).values() for u in lst], *(ch.get("pic_meta") or {}).keys(),
+                *[u for f in ("outfit_pics", "place_pics") for pics in (ch.get(f) or {}).values() for u in pics.values()], *[x.get("url") for x in ch.get("extras") or []]]
+        if clean_url in [str(u).split("?")[0] for u in urls]:
+            return ch
+    return None
+
+
+def _template_prompt(s: dict | None, ch: dict | None, mood: str) -> tuple[str, str]:
+    """(prompt, "") from the ready-made template for this picture type, with Subject 1 filled in from the pictured character's card. ("", why not) when a
+    template exists but cannot be used; ("", "") when the type has none."""
+    template = video_templates.load(mood)
+    if not template:
+        return "", ""
+    if not ch:
+        return "", "no character is linked to this picture"
+    sex = _char_sex(ch)
+    if not sex:
+        return "", f"{ch['name']}'s card doesn't say clearly whether they are a man or a woman"
+    age = video_templates.adult_age(ch)
+    if not age:
+        return "", f"{ch['name']}'s description doesn't state an adult age (for example “Woman, 22, …”)"
+    sp = _species_entry(s, ch.get("species"))
+    looks = " ".join(x.strip().rstrip(".") + "." for x in (str(ch.get("face") or ""), _body_look(str(ch.get("appearance") or ""))) if x.strip())
+    if sp and (sp.get("description") or "").strip() and not _is_human(ch.get("species")):
+        looks += f" Species traits ({sp.get('name', ch.get('species'))}): {sp['description'].strip().rstrip('.')}."
+    style = images.plain(((s or {}).get("art") or {}).get("direction") or "")
+    return video_templates.fill(template, video_templates.subject_line(age, looks, style, sex)), ""
+
+
+def _long_prompt_workflow(prov: dict) -> bool:
+    """Is the video workflow the img2vid kind, with its own prompt box?"""
+    try:
+        return bool(images.h3_boxes(json.loads(prov.get("video_workflow") or "{}")).get("prompt"))
+    except ValueError:
+        return False
+
+
+VIDEO_PROMPTS = store.DATA / "video_prompts.json"       # picture url -> the full video prompt the player wrote for it (used every time that picture is animated)
+
+
+def _video_prompts() -> dict:
+    try:
+        d = json.loads(VIDEO_PROMPTS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in d.items() if isinstance(v, str) and v.strip() and (_pic_path(k)[0] or Path("/nonexistent")).exists()} if isinstance(d, dict) else {}
+
+
+def _set_video_prompt(clean: str, text: str) -> None:
+    d = _video_prompts()
+    text = (text or "").strip()
+    if text:
+        d[clean] = text[:20000]
+    else:
+        d.pop(clean, None)
+    store._write(VIDEO_PROMPTS, d)
+
+
+VIDEO_LORAS = store.DATA / "video_lora_strengths.json"      # the slider settings: LoRA file name -> strength, only where it differs from the img2vid workflow's own
+
+
+def _video_lora_values() -> dict:
+    try:
+        d = json.loads(VIDEO_LORAS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: float(v) for k, v in d.items() if isinstance(v, (int, float))} if isinstance(d, dict) else {}
+
+
+def _video_style(prov: dict, chosen: str = "") -> str:
+    """"new" or "older": the choice in the Animate window, else the setting (🖼 Art → Picture makers → Adult (NSFW) videos → Video prompt style). Default: new."""
+    style = (chosen or prov.get("video_prompt_style") or "new").strip().lower()
+    return "older" if style == "older" else "new"
+
+
+async def _slider_loras(prov: dict, mood: str) -> tuple[list[tuple[str, float]], str]:
+    """([(LoRA, the workflow's own strength)] for each of the img2vid workflow's LoRAs that is installed, why there are none).
+    Only picture types with a ready-made prompt (positions and finishes) use that workflow. An empty list means: use the older workflow.
+    The turbo (speed) LoRA alone doesn't count: at least one of the others has to be installed."""
+    if not video_templates.load(mood):
+        return [], ""
+    try:
+        wf = json.loads(prov.get("video_workflow") or "{}")
+    except ValueError:
+        return [], ""
+    if not images.h3_boxes(wf).get("prompt"):
+        return [], ""
+    own = images.power_loras(wf)
+    base = (prov.get("base_url") or "http://127.0.0.1:8188").rstrip("/")
+    have = await _comfy_lists(base)
+    if not have["up"] and store.load_config().get("rt_comfy") and await localrt.comfy_start(store.load_config()):      # the app runs ComfyUI itself: start it to look
+        have = await _comfy_lists(base)
+    if not have["up"]:
+        return [], "ComfyUI isn't answering, so its LoRAs couldn't be checked"
+    found = [(n, v) for n, v in own if images.installed_lora(n, have["loras"])]
+    if not any(not re.search(r"turbo", n, re.IGNORECASE) for n, _ in found):
+        return [], "the img2vid workflow's LoRAs aren't installed in ComfyUI"
+    return found, ""
+
+
+def _save_video_loras(values: dict, defaults: list[tuple[str, float]]) -> None:
+    d = _video_lora_values()
+    for name, own in defaults:
+        if name in values:
+            v = round(max(-5.0, min(5.0, values[name])), 2)
+            if abs(v - own) < 0.001:
+                d.pop(name, None)      # back at the workflow's own: a newly imported workflow decides again
+            else:
+                d[name] = v
+    store._write(VIDEO_LORAS, d)
+
+
+@app.get("/api/videos/prompt")
+def video_prompt_get(url: str):
+    """The full video prompt saved for this picture (empty when there is none)."""
+    _, clean = _pic_path(url)
+    try:
+        style = _video_style(_video_provider(store.load_config()))
+    except HTTPException:
+        style = "new"
+    return {"prompt": _video_prompts().get(clean, ""), "style": style}
+
+
+@app.get("/api/videos/loras")
+async def video_loras_get(url: str):
+    """The LoRA sliders for this picture: positions and finishes only, and only the LoRAs ComfyUI has. Asked after the Animate window is open, as it may have to start ComfyUI."""
+    _, clean = _pic_path(url)
+    prov = _video_provider(store.load_config())
+    if (prov.get("video_nsfw_workflow") or "").strip():
+        prov = {**prov, "video_workflow": prov["video_nsfw_workflow"].strip()}
+    found, why = await _slider_loras(prov, _pic_mood(clean))
+    saved = _video_lora_values()
+    return {"loras": [{"name": n, "default": own, "value": saved.get(n, own)} for n, own in found], "why": why}
+
+
+class ScriptDraftIn(BaseModel):
+    url: str
+    story: str = ""
+    motion: str = ""
+    adult: bool | None = None
+
+
+@app.post("/api/videos/script-draft")
+async def video_script_draft(body: ScriptDraftIn):
+    """For the Animate window: an AI looks at the picture and writes a full video prompt in the layout of the video workflow's own prompt, to edit and keep. Nothing is saved here."""
+    plan = await _animate_plan(AnimateIn(url=body.url, story=body.story, motion=body.motion, adult=body.adult, style="new"), use_saved=False, draft=True)
+    if not plan.get("script"):
+        raise HTTPException(400, "The ✨ draft only works for adult position and finish pictures, with the img2vid workflow under Picture makers → Video generation and its LoRAs installed in ComfyUI. This clip uses the older workflow, so type the prompt yourself.")
+    text, why = await _write_video_script(plan)
+    if not text:
+        raise HTTPException(502, f"No script was written ({why}). You can pick another AI for this under 🖼 Art → Picture makers → Video generation → AI that writes the video script.")
+    return {"prompt": text}
+
+
+async def _animate_plan(body: AnimateIn, use_saved: bool = True, draft: bool = False) -> dict:
     """Everything one clip needs (workflow, prompt, size, motion strength), worked out from the picture and its story. Shared by 🎬 Animate, Animate all and auto-animate."""
     f, clean = _pic_path(body.url)
     if not f or not f.exists():
@@ -5089,28 +5439,86 @@ async def _animate_plan(body: AnimateIn) -> dict:
     prov = _video_provider(cfg)
     still = f.read_bytes()
     motion = body.motion.strip() or _PLAIN_MOTION
+    base = prov
     adult = _adult_video(cfg, prov, body, clean, motion)
     prov = adult[0]
     mood = _pic_mood(clean)
-    if adult[1] and not body.motion.strip():
-        motion = _ADULT_MOTION_BY_MOOD.get(mood) or (_ADULT_MOTION if mood in _ACT_MOODS or mood not in _CLOSE_MOODS and not _EXPR_RE.match(mood) else _PLAIN_MOTION)
     try:
         story = _story(body.story) if body.story else None
     except HTTPException:
         story = None
+    ch = _pictured_character(story, clean)
+    older = _video_style(prov, body.style) == "older"      # the player chose the older (1.8.1) prompts: no ready-made or full prompts, no img2vid workflow
+    own = ""         # a full prompt of the player's: typed now (kept as this picture's default) or saved earlier
+    if use_saved and not older:
+        own = (body.prompt if body.prompt is not None else _video_prompts().get(clean, "")).strip()
+    if ch and video_templates.is_minor(ch) and (adult[1] or _is_explicit(f"{body.motion} {own}", cfg)):
+        raise HTTPException(400, f"No adult video: {ch['name']}'s description says they are under 18.")
+    if use_saved and body.prompt is not None and not older:
+        _set_video_prompt(clean, body.prompt)
+    # The img2vid workflow is only for adult positions and finishes, and only when ComfyUI has its LoRAs. Everything else uses the older workflow, as in 1.8.1.
+    template, why_not = "", ""
+    sliders: list[tuple[str, float]] = []
+    if older:
+        if _long_prompt_workflow(prov):
+            prov = {**prov, "video_workflow": "" if _long_prompt_workflow(base) else base.get("video_workflow", "")}
+    elif adult[1] and _long_prompt_workflow(prov):
+        sliders, no_loras = await _slider_loras(prov, mood)
+        if sliders and not own:
+            template, why_not = _template_prompt(story, ch, mood)
+        why_not = why_not or no_loras
+        if not (sliders and (own or template or draft)):
+            sliders = []
+            prov = {**prov, "video_workflow": "" if _long_prompt_workflow(base) else base.get("video_workflow", "")}
+    elif adult[1] and not own:
+        why_not = _template_prompt(story, ch, mood)[1]
+    if adult[1] and not body.motion.strip():
+        motion = _ADULT_MOTION_BY_MOOD.get(mood) or (_ADULT_MOTION if mood in _ACT_MOODS or mood not in _CLOSE_MOODS and not _EXPR_RE.match(mood) else _PLAIN_MOTION)
     if not (prov.get("video_workflow") or "").strip():
         wf_text, kind = await _video_stock(prov)
         prov = {**prov, "video_workflow": wf_text}
     kind = _video_kind_of(prov)
     prompt, negative = await _video_prompt(story, cfg, prov, clean, motion, adult[1], kind)
-    scale = _motion_scale(prov, mood, body.motion_strength)
+    long_prompt = _long_prompt_workflow(prov)
+    if sliders:
+        if body.lora_strengths is not None:
+            _save_video_loras(body.lora_strengths, sliders)
+        wfl = images.set_power_loras(json.loads(prov["video_workflow"]), _video_lora_values())
+        installed = (await _comfy_lists((prov.get("base_url") or "http://127.0.0.1:8188").rstrip("/")))["loras"]
+        prov = {**prov, "video_workflow": json.dumps(images.fit_power_loras(wfl, installed))}
+    # the img2vid workflow keeps its own tested LoRA strengths unless a strength is picked in the Animate box
+    scale = 1.0 if long_prompt and not body.motion_strength else _motion_scale(prov, mood, body.motion_strength)
     size = _video_size(still, kind)
-    return {"prov": prov, "still": still, "prompt": prompt, "negative": negative, "scale": scale, "size": size, "clean": clean}
-
-
-async def _animate_run(plan: dict) -> None:
+    seconds = None       # adult clips default to 10 seconds (Picture makers → Adult (NSFW) videos), for a workflow that has a length box (img2vid)
+    if adult[1]:
+        try:
+            seconds = max(2.0, min(30.0, float(prov.get("video_nsfw_seconds") or 10)))
+        except (TypeError, ValueError):
+            seconds = 10.0
+    script = None
     try:
-        data, ext = await images.animate(plan["prov"], plan["still"], plan["prompt"], plan["size"], plan["negative"], plan["scale"])
+        wfd = json.loads(prov.get("video_workflow") or "{}")
+        boxes = images.h3_boxes(wfd)
+        if "timeline" not in boxes:
+            seconds = None
+        if draft and kind == "h3":      # only the ✨ draft button ever asks an AI to write a prompt
+            ex = images.script_example(wfd)
+            if ex:
+                script = {"example": ex, "seconds": seconds or boxes.get("seconds") or 10.0}
+    except ValueError:
+        seconds = None
+    art = dict((story or {}).get("art") or {})
+    prompt = own or template or prompt
+    return {"prov": prov, "still": still, "prompt": prompt, "negative": negative, "scale": scale, "size": size, "clean": clean, "script": script, "seconds": seconds, "story": story, "motion": motion,
+            "note": (f"The ready-made prompt was not used ({why_not}); using the older workflow." if why_not else ""),
+            "subject": _video_subject(story, clean, 400), "direction": images.plain(art.get("direction") or "").strip().rstrip(".")}
+
+
+async def _animate_run(plan: dict, j: dict | None = None) -> None:
+    if j is not None and plan.get("note"):
+        j["current"] = plan["note"] + " Making the video (this can take several minutes)…"
+    try:
+        data, ext = await images.animate(plan["prov"], plan["still"], plan["prompt"], plan["size"], plan["negative"], plan["scale"], plan.get("seconds"))
     except images.ImageError as e:
         raise HTTPException(502, str(e))
     _attach_video(plan["clean"], data)
@@ -5124,7 +5532,7 @@ async def animate_picture(body: AnimateIn):
 
     async def work(j: dict) -> None:
         j["current"] = "Making the video (this can take several minutes)…"
-        await _animate_run(plan)
+        await _animate_run(plan, j)
         j["done"] = 1
 
     asyncio.create_task(_run_job(job, work))
@@ -5219,7 +5627,7 @@ async def animate_all(sid: str, body: AnimateAllIn):
                 raise HTTPException(409, "Stopped.")
             j["current"] = f"Making video {i + 1} of {len(todo)} (each can take several minutes)…"
             try:
-                await _animate_run(await _animate_plan(AnimateIn(url=u, story=sid, motion_strength=body.motion_strength)))
+                await _animate_run(await _animate_plan(AnimateIn(url=u, story=sid, motion_strength=body.motion_strength)), j)
                 j["result"]["made"] += 1
             except HTTPException as e:
                 if images._stopped(j["started"]):
@@ -5274,7 +5682,7 @@ async def _auto_worker() -> None:
 
         async def work(j: dict, clean=clean, sid=sid) -> None:
             j["current"] = "Making a video of the new picture…"
-            await _animate_run(await _animate_plan(AnimateIn(url=clean, story=sid)))
+            await _animate_run(await _animate_plan(AnimateIn(url=clean, story=sid)), j)
             j["done"] = 1
 
         await _run_job(job, work)
@@ -5548,6 +5956,123 @@ async def describe_character(sid: str, body: DescribeIn):
     return {"appearance": text}
 
 
+# ---------------- making up a character ----------------
+INVENT_FIELDS = ("name", "appearance", "personality", "bio")
+INVENT_LIMITS = {"name": 40, "appearance": 700, "personality": 300, "bio": 1000}
+INVENT_SYSTEM = (
+    "You invent a character for an interactive story. Make them fit the story's world, era, tone and rules, and make them specific and memorable, not generic. "
+    "Where the story already says something about them, keep to it; invent only what it does not say. Keep every box of the CURRENT SHEET that is filled in, "
+    "unchanged, and write only the empty ones. Fields: "
+    "'name' = a name that fits the world (only when the sheet has none); "
+    "'appearance' = one line of comma-separated visual details for a picture maker: apparent age (an adult unless the idea says otherwise), gender, build, hair, eyes, face, "
+    "usual clothing, one distinctive detail; safe for work, no personality or plot; "
+    "'personality' = one or two sentences: how they act and speak, what they want, one flaw; "
+    "'bio' = 2 to 4 sentences: who they are in this world, where they come from, what they do now, and one hook the story can use. "
+    'Reply with ONLY JSON: {"name": "...", "appearance": "...", "personality": "...", "bio": "..."}.')
+
+
+def _invent_parse(out: str) -> dict:
+    """The made-up fields from a model's answer: JSON, or (small local models) "Appearance: ..." lines."""
+    j = _json_in(out or "")
+    if isinstance(j, list) and j and isinstance(j[0], dict):
+        j = j[0]
+    if not isinstance(j, dict):
+        j = {}
+        for line in (out or "").splitlines():
+            m = re.match(r"\s*[*\-#\s]*(name|appearance|looks?|personality|bio|background)\s*[*]*\s*[:=]\s*(.+)", line, re.IGNORECASE)
+            if m:
+                key = {"look": "appearance", "looks": "appearance", "background": "bio"}.get(m.group(1).lower(), m.group(1).lower())
+                j.setdefault(key, m.group(2).strip().strip('"*'))
+    return {k: " ".join(str(j.get(k) or "").split())[:n].strip(' "') for k, n in INVENT_LIMITS.items()}
+
+
+async def _invent(cfg: dict, s: dict | None, world: str, cur: dict, idea: str, about: str, others: list[str], purpose: str,
+                  prov_model: tuple | None = None) -> dict:
+    """One text-model call that makes up the empty boxes of a character sheet from the story's world. Returns only the boxes that were empty."""
+    prov, model = prov_model or _role(cfg, s, "recaps", purpose)
+    small = (prov or {}).get("type") == "ollama"      # a local model has a small window: send it less of the story prompt
+    world = world[:2500 if small else 7000]
+    user = (f"THE STORY:\n{world or '(no story prompt: invent something that suits the idea)'}\n\n"
+            + (f"OTHER CHARACTERS (do not copy them): {', '.join(others[:15])}\n\n" if others else "")
+            + (f"WHAT THE STORY SAYS ABOUT THIS CHARACTER:\n{about[:1500 if small else 3000]}\n\n" if about else "")
+            + (f"THE PLAYER'S IDEA FOR THIS CHARACTER: {idea}\n\n" if idea else "")
+            + f"CURRENT SHEET (keep what is filled in; write the empty boxes):\n{json.dumps(cur, ensure_ascii=False)}")
+    out = await providers.complete(prov, model, INVENT_SYSTEM, [{"role": "user", "content": user}], temperature=0.85, max_tokens=900,
+                                   num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
+    got = _invent_parse(out)
+    fields = {k: got[k] for k in INVENT_FIELDS if not (cur.get(k) or "").strip() and got.get(k)}
+    if not fields:
+        raise HTTPException(502, "The text model did not make up a character. Try again" + (" (small local models sometimes need a second go)." if small else "."))
+    return fields
+
+
+def _story_world(s: dict) -> str:
+    """The story as the character maker sees it: title, short description, the art setting and the story prompt."""
+    parts = [s.get("title") or "", s.get("description") or "", (s.get("art") or {}).get("setting") or "",
+             (s.get("base_prompt") or "").replace("{user}", prompting.player_name(s))]
+    return "\n\n".join(p.strip() for p in parts if p and p.strip())
+
+
+class InventIn(BaseModel):
+    name: str = ""
+    appearance: str = ""
+    personality: str = ""
+    bio: str = ""
+    idea: str = ""          # the player's own one-line idea ("a grumpy old blacksmith with a secret")
+    fresh: bool = False     # True: write every box new (the name is kept); False: keep what is typed and fill only the empty boxes
+
+
+@app.post("/api/stories/{sid}/cast/invent")
+async def invent_character(sid: str, body: InventIn):
+    """Make up a character's looks, personality and bio (and a name, when there is none) to fit this story: for someone the story has not described,
+    or a new character from scratch. One text-model call; nothing is saved, the player reviews the boxes first."""
+    s, cfg = _story(sid), store.load_config()
+    name = " ".join(body.name.split())[:40]
+    cur = {"name": name, **{k: "" if body.fresh else str(getattr(body, k) or "").strip()[:1500] for k in ("appearance", "personality", "bio")}}
+    about = _context_about(s, name) if name else ""
+    others = [c["name"] for c in s.get("cast") or [] if c["name"].lower() != name.lower()] + [prompting.player_name(s)]
+    fields = await _invent(cfg, s, _story_world(s), cur, " ".join(body.idea.split())[:300], about, others, "make up a character")
+    return {"fields": fields, "mentioned": bool(about)}
+
+
+async def _invent_blank_chars(sid: str) -> None:
+    """Opt-in (art.invent): characters the story added to the cast without saying how they look get a made-up look (and personality and bio, when those are
+    empty too), from the story's world and what it says about them. One helper call per character, at most two per reply; failures are silent."""
+    try:
+        s, cfg = _story(sid), store.load_config()
+        if not (s.get("art") or {}).get("invent"):
+            return
+        todo = [c for c in s.get("cast") or [] if c.get("from_story") and not c.get("invent_tried") and not (c.get("appearance") or "").strip() and not c.get("moods")][:2]
+        for c in todo:
+            cur = {"name": c["name"], **{k: str(c.get(k) or "").strip() for k in ("appearance", "personality", "bio")}}
+            others = [x["name"] for x in s.get("cast") or [] if x["slug"] != c["slug"]] + [prompting.player_name(s)]
+            try:
+                fields = await _invent(cfg, s, _story_world(s), cur, "", _context_about(s, c["name"]), others, "make up new characters", _role(cfg, s, "small", "make up new characters"))
+            except Exception:
+                fields = {}
+            fresh = _story(sid)
+            ch = next((x for x in fresh.get("cast") or [] if x["slug"] == c["slug"]), None)
+            if not ch:
+                continue
+            ch["invent_tried"] = True
+            made = []
+            for k, v in fields.items():
+                if k != "name" and v and not str(ch.get(k) or "").strip():      # never over what the player (or the story) wrote meanwhile
+                    ch[k] = v
+                    made.append(k)
+            if made:
+                ch["invented"] = made
+                _file_species(fresh, ch)
+            store.save_story(fresh)
+    except Exception:
+        pass
+
+
+async def _after_turn_chars(sid: str) -> None:
+    """After a reply: find new characters, then make up the looks the story did not give them (opt-in)."""
+    await _find_new_chars(sid)
+    await _invent_blank_chars(sid)
+
 class CandidatesIn(BaseModel):
     name: str
     appearance: str = ""
@@ -5579,6 +6104,7 @@ def _add_new_chars(story: dict, items: list[tuple[str, str]]) -> None:
         if not n or n.lower().startswith(("the ", "her ", "his ", "their ", "my ", "your ", "a ", "an ")) or re.search(r"['’]s ", n) or n.lower() in known or n.lower().split()[0] in known:
             continue
         ch = _ensure_char(story, n, look[:400])
+        ch["from_story"] = True              # added by the story itself: art.invent may make up a look the story did not give
         known.add(n.lower())
         _file_species(story, ch)
 
@@ -6197,7 +6723,7 @@ def _remembered_style(prov: dict, model: str | None = None) -> str:
 
 
 def _wants_tags(prov: dict) -> bool:
-    """Anime SDXL models (Animagine, Illustrious, NoobAI...) follow short Danbooru-style tags better than sentences. What was remembered for the model wins over the service-wide setting."""
+    """Anime SDXL models (Illustrious, NoobAI...) follow short Danbooru-style tags better than sentences. What was remembered for the model wins over the service-wide setting."""
     mem = _remembered_style(prov)
     if mem:
         return mem == "tags"
@@ -7553,7 +8079,10 @@ async def turn(sid: str, body: TurnIn):
                 story.update({k: _story(sid)[k] for k in ("tracker",)})
             rprov, rmodel = _role(cfg, story, "recaps", "memory summary")
             upto_was = story.get("summary_upto", 0)
-            await _maybe_summarize(story, cfg, rprov, rmodel, prov)
+            try:
+                await _maybe_summarize(story, cfg, rprov, rmodel, prov)
+            except providers.Refusal as e:      # the memory writer declined: the move goes on, and the summary is tried again next move
+                yield _sse({"t": "note", "v": f"The memory summary was not updated this move. {e} It will try again next move; the model for it is Recaps & helpers (⚙ Settings)."})
             usage.set_ctx(sid, "story narration")
             # The saved picture lists in the cached part of the prompt are refreshed only when that costs nothing extra: the memory summary was just rewritten
             # (so the cache is rewritten anyway) or Claude's cache had gone cold. Otherwise new pictures travel as a short update at the end of the message.
@@ -7587,15 +8116,22 @@ async def turn(sid: str, body: TurnIn):
             day_locked, day_snap = bool(beats.active_locks(story)), beats.snapshot_day(story)
             beats_note = "\n\n".join(x for x in (beats_note, beats.lock_note(story)) if x)
             _beats_persist(sid, story)
-            built = prompting.build(story, beats_note=_hidden_notes(story, beats_note, pend_pts, roll), local=_steady_on(cfg))
-            usage.set_ctx(sid, "story narration", why=_cache_why(sid, built, cfg))
-            system, messages = built.request()
-            if cmd_note and messages and messages[-1]["role"] == "user":
-                messages[-1]["content"] += "\n\n" + cmd_note
-            if body.note.strip() and messages and messages[-1]["role"] == "user":
-                messages[-1]["content"] += ("\n\n(OOC: This is a rewrite of your previous reply to the message above, which the player discarded. "
-                                           "Write the reply again with these changes: " + body.note.strip()[:1500] + ")")
-            fit = _fit_ollama(prov, system, messages, cfg, story)
+            rewrite = ("(OOC: This is a rewrite of your previous reply to the message above, which the player discarded. "
+                       "Write the reply again with these changes: " + body.note.strip()[:1500] + ")") if body.note.strip() else ""
+            if _layered_on(cfg, prov, story):          # a local model: the layered prompt (layered.py), with long-term memories picked for this move
+                yield _sse({"t": "status", "v": "remembering"})
+                notes = "\n\n".join(x for x in (_hidden_notes(story, beats_note, pend_pts, roll, with_lore=False), cmd_note, rewrite.replace("the message above", "the player's move below")) if x)
+                system, messages = await _layered_request(story, cfg, prov, model, notes)
+                usage.set_ctx(sid, "story narration")
+            else:
+                built = prompting.build(story, beats_note=_hidden_notes(story, beats_note, pend_pts, roll), local=_steady_on(cfg))
+                usage.set_ctx(sid, "story narration", why=_cache_why(sid, built, cfg))
+                system, messages = built.request()
+                if cmd_note and messages and messages[-1]["role"] == "user":
+                    messages[-1]["content"] += "\n\n" + cmd_note
+                if rewrite and messages and messages[-1]["role"] == "user":
+                    messages[-1]["content"] += "\n\n" + rewrite
+            fit = _fit_ollama(prov, system, messages, cfg, story, layered.reply_tokens(story) if _layered_on(cfg, prov, story) else 0)
             if fit["error"]:
                 yield _sse({"t": "error", "v": fit["error"]})
                 return
@@ -7670,13 +8206,17 @@ async def turn(sid: str, body: TurnIn):
             asyncio.create_task(_events_after_turn(saved["id"], len(saved["turns"]) - 1, saved["turns"][-1].get("ts")))
             if saved.get("rule_check"):
                 _check_tasks[saved["id"]] = asyncio.create_task(_rule_check(saved["id"], len(saved["turns"]) - 1, saved["turns"][-1].get("ts")))
-            asyncio.create_task(_find_new_chars(saved["id"]))
+            asyncio.create_task(_after_turn_chars(saved["id"]))
             asyncio.create_task(_fill_blank_species(saved["id"]))
             _note_cache_use(saved["id"], prov, model, cfg, use)
             yield _sse({"t": "done", "story": saved})
         except Exception as e:  # shown to the player; the turn is not saved
             bugreport.note("turn", str(e) or e.__class__.__name__, story=sid, error=e.__class__.__name__)
-            yield _sse({"t": "error", "v": str(e) or e.__class__.__name__})
+            # which model failed, so the page can offer the same move on another model (or one on this computer); a refusal also carries the service's reason
+            by = {"provider": prov["id"], "model": model, "local": prov.get("type") == "ollama"}
+            if isinstance(e, providers.Refusal):
+                by.update(provider=e.provider_id, model=e.model, refused=True, provider_name=e.provider_name, reason=e.reason, category=e.category)
+            yield _sse({"t": "error", "v": str(e) or e.__class__.__name__, **({"by": by} if isinstance(e, providers.ProviderError) or isinstance(e, httpx.HTTPError) else {})})
 
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
@@ -8034,7 +8574,11 @@ def _pack_leveling(meta: dict, s: dict, notes: list[str]) -> bool:
 @app.post("/api/stories/import-pack")
 async def import_pack(request: Request):
     """Body is the raw .zip made by 'Share pack'. Creates a new story from it."""
-    z, meta, notes = _open_pack(await request.body())
+    return _import_pack(await request.body())
+
+
+def _import_pack(data: bytes) -> dict:
+    z, meta, notes = _open_pack(data)
     s = store.new_story(meta.get("title") or "Shared story", meta.get("subtitle", ""), meta.get("base_prompt", ""))
     sid = s["id"]
     for k in PACK_FIELDS:
@@ -8096,6 +8640,47 @@ async def import_pack(request: Request):
         s["cover"] = f"/portraits/{sid}/cover{Path(meta['cover']).suffix}?v={int(time.time())}"
     store.save_story(s)
     return {**s, "import_notes": notes}
+
+
+# ---------------- the examples that ship with the app (offered by the welcome guide) ----------------
+EXAMPLES = {
+    "lantern-market": {"kind": "pack", "file": "Example Story Package - The Lantern Market.zip", "title": "The Lantern Market",
+                       "blurb": "A ready-made story package that tours the app's features: cast with pictures, outfits, trackers, dice, story beats, lore and endings."},
+    "lighthouse-keepers": {"kind": "prompt", "file": "the-lighthouse-keepers.md", "title": "The Lighthouse Keepers",
+                           "blurb": "A short story prompt (a foggy coastal mystery) to paste and play, or to use as a model for your own."},
+}
+
+
+def _example_path(eid: str) -> Path:
+    e = EXAMPLES.get(eid)
+    path = ROOT / "examples" / e["file"] if e else None
+    if not path or not path.is_file():
+        raise HTTPException(404, "That example is not in this copy of the app (check the examples folder).")
+    return path
+
+
+@app.get("/api/examples")
+def examples_list():
+    """The bundled examples that are present in this copy of the app."""
+    return [{"id": k, "kind": e["kind"], "title": e["title"], "blurb": e["blurb"]} for k, e in EXAMPLES.items() if (ROOT / "examples" / e["file"]).is_file()]
+
+
+@app.get("/api/examples/{eid}/prompt")
+def example_prompt(eid: str):
+    """A bundled example story prompt: the text below its '---' line (the lines above it only explain how to use the file)."""
+    if (EXAMPLES.get(eid) or {}).get("kind") != "prompt":
+        raise HTTPException(404, "That example is not a story prompt.")
+    text = _example_path(eid).read_text(encoding="utf-8")
+    head, sep, body = text.partition("\n---\n")
+    return {"title": EXAMPLES[eid]["title"], "prompt": (body if sep else text).strip()}
+
+
+@app.post("/api/examples/{eid}/import")
+def example_import(eid: str):
+    """Add a bundled example story package as a new story (the same as opening the .zip with 📦 Open a story package)."""
+    if (EXAMPLES.get(eid) or {}).get("kind") != "pack":
+        raise HTTPException(404, "That example is not a story package.")
+    return _import_pack(_example_path(eid).read_bytes())
 
 
 @app.post("/api/stories/{sid}/update-from-pack")
@@ -9126,7 +9711,7 @@ async def compare_apply(sid: str, body: CompareApplyIn):
     _start_auto_backdrop(saved["id"])
     _start_now(saved["id"])
     asyncio.create_task(_events_after_turn(saved["id"], len(saved["turns"]) - 1))
-    asyncio.create_task(_find_new_chars(saved["id"]))
+    asyncio.create_task(_after_turn_chars(saved["id"]))
     asyncio.create_task(_fill_blank_species(saved["id"]))
     return saved
 
@@ -9847,18 +10432,32 @@ async def backup_restore(request: Request):
         up.unlink(missing_ok=True)
 
 
-def _saved_backup(name: str) -> Path:
+def _saved_backup(name: str, folder: str = "") -> Path:
+    cfg = store.load_config()
+    if folder:
+        cfg = {**cfg, "backup_dir": folder}
     try:
-        return backup.saved_path(store.load_config(), name)
+        return backup.saved_path(cfg, name)
     except KeyError:
         raise HTTPException(404, "That backup is no longer in the backup folder.")
 
 
 @app.post("/api/backup/saved/{name}/restore")
-async def backup_restore_saved(name: str, request: Request):
-    """Restore one of the backups listed from the backup folder."""
+async def backup_restore_saved(name: str, request: Request, folder: str = ""):
+    """Restore one of the backups listed from the backup folder (or from `folder`, a backup folder found with /api/backup/find)."""
     _local_only(request)
-    return await _restore_from(_saved_backup(name))
+    return await _restore_from(_saved_backup(name, folder))
+
+
+@app.get("/api/backup/find")
+def backup_find(request: Request, folder: str):
+    """Look for backups from a folder the player typed: the folder itself, an old app folder (its data/backups/full), or a folder a little below it.
+    Nothing is changed: the backup folder setting stays as it is."""
+    _local_only(request)
+    found = backup.find_dir(folder)
+    if not found:
+        return {"dir": "", "backups": []}
+    return {"dir": str(found), "backups": backup.list_backups({**store.load_config(), "backup_dir": str(found)})}
 
 
 @app.get("/api/backup/saved/{name}/check")
@@ -9943,6 +10542,8 @@ class SuggestIn(BaseModel):
     cast: list[dict] = []
     provider: str | None = None
     model: str | None = None
+    character: dict = {}     # kind "character": the card being made up (name, appearance, personality, bio); its empty boxes are filled
+    idea: str = ""
 
 
 @app.post("/api/suggest")
@@ -9967,6 +10568,12 @@ async def suggest(body: SuggestIn):
         if not schema:
             raise HTTPException(502, "The AI didn't return usable fields. Try again.")
         return {"result": schema}
+    if body.kind == "character":       # make up one premade character's empty boxes
+        ch = body.character or {}
+        cur = {k: " ".join(str(ch.get(k) or "").split())[:1500] for k in INVENT_FIELDS}
+        others = [str(c.get("name") or "").strip() for c in body.cast if str(c.get("name") or "").strip() and str(c.get("name")).strip().lower() != cur["name"].lower()]
+        world = "\n\n".join(x for x in (body.title.strip(), body.base_prompt.strip()) if x)
+        return {"result": await _invent(cfg, None, world, cur, " ".join(body.idea.split())[:300], "", others, "story creation help", (prov, model))}
     system = SUGGEST_SYSTEMS.get(body.kind)
     if not system:
         raise HTTPException(400, "Unknown kind")

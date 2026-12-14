@@ -343,6 +343,7 @@ function artTabHtml() {
     <label class="chk"><input type="checkbox" id="artAuto" ${a.auto ? "checked" : ""}> Auto-illustrate: the narrator flags visually striking turns and a picture is drawn for them (uses image credits)</label>
     <label class="chk"><input type="checkbox" id="artSuggest" ${a.suggest !== false ? "checked" : ""}> Offer to create art for named characters that have none (you can always skip or say never)</label>
     <label class="chk"><input type="checkbox" id="artNewchar" ${a.newchar ? "checked" : ""}> Let the narrator flag new named characters as they appear, so the app can offer to draw them (off by default; works with the offer above)</label>
+    <label class="chk"><input type="checkbox" id="artInvent" ${a.invent ? "checked" : ""}> Make up a description for new characters the story does not describe: when a flagged character joins the cast with no looks, the helper model makes up their looks (and personality and bio, if those are empty too) to fit the story. One small helper call per new character; works with the switch above (off by default)</label>
     <label class="chk"><input type="checkbox" id="artPort" ${a.portraits !== false ? "checked" : ""}> Show character mood portraits above their lines (set them up in 🎭 Cast)</label>
     <label class="chk"><input type="checkbox" id="artExtMoods" ${a.extended_moods ? "checked" : ""}> Use the extended set of mood pictures: new characters get the extended set by default (not just the basic one), and from the second turn on the narrator is reminded each turn to use the whole range of a character's moods instead of mostly normal and smile (off by default).</label>
     <label class="chk"><input type="checkbox" id="artSceneTpl" ${a.scene_template ? "checked" : ""}> Build scene picture prompts in the app (free): from the reply's portrait tags, the place and the most active sentence, instead of asking the AI. Simpler than the AI's, but costs no model call per picture (a scene frame the narrator wrote itself is always used first).</label>
@@ -374,7 +375,7 @@ function artTabInit() { const a = (story && story.art) || {}; if ($("artSceneWhe
   $("artSettingGen").onclick = async (e) => { e.target.disabled = true; $("artSettingNote").textContent = "Writing…"; try { const r = await api(`/stories/${story.id}/art/setting`, { method: "POST" }); $("artSetting").value = r.art.setting; $("artSettingNote").textContent = "Done. Edit if you like, then Save."; } catch (err) { $("artSettingNote").textContent = err.message; } e.target.disabled = false; }; $("artSize").value = a.size || "portrait"; $("artSceneDisp").value = a.scene_display || "normal"; $("artSceneScale").value = a.scene_scale || "normal"; $("artPsize").value = a.portrait_size || "medium"; $("artPshape").value = a.portrait_shape || "landscape"; }
 async function artTabSave() {
   story = await api(`/stories/${story.id}/art`, { method: "PUT", body: {
-    direction: $("artDir").value, setting: $("artSetting").value, negative: $("artNeg").value, size: $("artSize").value, portrait_size: $("artPsize").value, portrait_shape: $("artPshape").value, auto: $("artAuto").checked, suggest: $("artSuggest").checked, newchar: $("artNewchar").checked, exact_moods: $("artExact").checked, outfits: $("artOutfits").checked, action_moods: $("artAction").checked, scene_template: $("artSceneTpl").checked, extended_moods: $("artExtMoods").checked, scene_often: $("artOften").checked, scene_gap: Math.max(1, Math.min(20, +$("artSceneGap").value || 1)), scene_where: $("artSceneWhere").value, scene_display: $("artSceneDisp").value, scene_scale: $("artSceneScale").value, now_card: $("artNow").checked, now_free: $("artNowFree").checked, scene_nsfw_auto: $("artSceneNs").checked, now_nsfw_auto: $("artNowNs").checked, now_pic: $("artNowPic").value, portraits: $("artPort").checked } });
+    direction: $("artDir").value, setting: $("artSetting").value, negative: $("artNeg").value, size: $("artSize").value, portrait_size: $("artPsize").value, portrait_shape: $("artPshape").value, auto: $("artAuto").checked, suggest: $("artSuggest").checked, newchar: $("artNewchar").checked, invent: $("artInvent").checked, exact_moods: $("artExact").checked, outfits: $("artOutfits").checked, action_moods: $("artAction").checked, scene_template: $("artSceneTpl").checked, extended_moods: $("artExtMoods").checked, scene_often: $("artOften").checked, scene_gap: Math.max(1, Math.min(20, +$("artSceneGap").value || 1)), scene_where: $("artSceneWhere").value, scene_display: $("artSceneDisp").value, scene_scale: $("artSceneScale").value, now_card: $("artNow").checked, now_free: $("artNowFree").checked, scene_nsfw_auto: $("artSceneNs").checked, now_nsfw_auto: $("artNowNs").checked, now_pic: $("artNowPic").value, portraits: $("artPort").checked } });
 }
 
 // ---------- Cast: character cards, and a character view with Bio / Key events / Images ----------
@@ -696,7 +697,7 @@ function showCharacter(slug, tab = "Bio") {
         ${(() => { const sp = c.species && (story.species || {})[c.species.toLowerCase()]; const rl = sp ? [["main", "look"], ["male", "male"], ["female", "female"], ["daily", "daily clothing"], ["combat", "combat clothing"]].map(([k, l]) => [l, k === "main" ? sp.reference_url : (sp.refs || {})[k]]).filter((x) => x[1]) : []; return sp && rl.length
           ? `<div class="spref">${rl.map(([l, u]) => `<img src="${thumbUrl(u, 200)}" alt="${esc(l)}" title="${esc(sp.name)}: ${esc(l)}">`).join("")}<div class="hint"><b>${esc(sp.name)} reference ${rl.length > 1 ? "pictures" : "picture"}.</b> New characters of this species are drawn from them (the one of their sex, and their clothing), so they share its look but have their own face. Change them under 🖼 Art → Overview → Species &amp; makers.</div></div>`
           : `<div class="hint">The first picture drawn for a new species becomes its reference: later characters of that species keep its look (skin, crests, build) but are drawn as their own person. Species traits are written under 🖼 Art → Overview → Species &amp; makers.</div>`; })()}
-        <label>How they look <small class="hint">(what the artist is told: age, hair, eyes, build, clothing, distinctive features)</small></label><textarea class="short" id="chApp" rows="3">${esc(c.appearance)}</textarea>
+        <label>How they look <small class="hint">(what the artist is told: age, hair, eyes, build, clothing, distinctive features)${(c.invented || []).length ? ` <b>🎲 Made up by the app</b> (the story did not describe them): change it if you like` : ""}</small></label><textarea class="short" id="chApp" rows="3">${esc(c.appearance)}</textarea>
         <label>Face in words <small class="hint">(optional. Picture makers that cannot take reference pictures only know a face from words: this is put first in every picture prompt, so the face stays the same. Hair colour belongs here too)</small></label><textarea class="short" id="chFace" rows="3" placeholder="e.g. oval face, soft jawline, dark brown almond eyes, straight thin brows, small nose, full lips, fair skin, shoulder-length dark brown bob with straight bangs">${esc(c.face || "")}</textarea>
         ${isNew ? "" : '<div class="actions" style="justify-content:flex-start;margin:2px 0 6px"><button id="chFaceWrite" type="button" title="A helper model that can see pictures describes their face from their normal picture. Nothing is saved until you press Save.">👁 Describe the face from their picture</button><span class="hint" id="chFaceNote"></span></div>'}
         ${!isNew && ((config.image_providers || []).find((x) => x.type === "comfyui") || {}).anima_ref && (c.moods || {})["normal 1"] ? `<label>Same face: head cut <small class="hint">(outfit, action, Right now and one-character scene pictures copy only this part of “normal 1”. It should show the whole head and hair and as little clothing as possible. Saved when you let go of the slider.)</small></label>
@@ -709,6 +710,9 @@ function showCharacter(slug, tab = "Bio") {
       <label>Bio <small class="hint">(who they are in your story: role, history, relationships)</small></label><textarea class="short" id="chBioText" rows="5">${esc(c.bio || "")}</textarea>
       <label class="chk top"><input type="checkbox" id="chAuthor" ${c.author ? "checked" : ""}><span><b>Tell the narrator about them</b><span class="hint">Sends this character's looks, personality and bio to the narrator every turn. Off: the bio is only shown here.</span></span></label>
       <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button id="chBioSuggest" ${isNew ? "disabled" : ""}>Suggest a bio from the story</button><button id="chSheetFill" ${isNew ? "disabled" : ""} title="Read the story so far and suggest every box of this character's sheet. Not for early in a story.">✨ Fill the whole sheet from the story…</button></div>
+      <div class="aiBox"><b>🎲 Make up a character</b> <small class="muted">For someone the story has not described yet, or a brand-new character. The AI writes their looks, personality and bio${c.name ? "" : " (and a name)"} to fit this story. Nothing is saved until you press ${isNew ? "Create character" : "Save"}.</small>
+        <input id="chIdea" maxlength="300" placeholder="Optional idea, e.g. a grumpy old blacksmith who owes the guild money" style="margin-top:6px">
+        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><button id="chInvent" type="button" title="Keep what is typed and make up only the empty boxes">🎲 Fill the empty boxes</button><button id="chInventAll" type="button" title="Make up new looks, personality and bio (the name is kept)">Make them all up again</button><span class="hint" id="chInventNote"></span></div></div>
       <div id="chPromptLines"></div><div class="aStatus hint" id="chStatus"></div>
       ${isNew || (story.cast || []).length < 2 ? "" : `<div class="aiBox"><b>Same person as another character?</b> <small class="muted">If the story ended up with this character twice (for example under a nickname and under their full name), fold this entry into the right one: its name becomes an “also called” name there, and its pictures, key events and side-panel row move over.</small>
         <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><select id="chMergeSel">${(story.cast || []).filter((x) => x.slug !== slug).map((x) => `<option value="${esc(x.slug)}">${esc(x.name)}</option>`).join("")}</select><button id="chMerge">Merge ${esc(c.name)} into them</button></div></div>`}
@@ -734,7 +738,7 @@ function showCharacter(slug, tab = "Bio") {
       ${story.art && story.art.outfits && !isNew ? '<div id="imOutfits">' + outfitPanel() + "</div>" : ""}
       ${isNew ? "" : '<div id="imPlaces">' + placePanel() + "</div>"}
       ${isNew ? "" : `<details class="sub" id="imTagsBox"><summary>Picture tags (for tag-style picture models)</summary>
-        <div class="hint">With a tag-style model such as Animagine, these tags describe this character's looks (hair, eyes, build, clothing) in every picture, so they stay the same. The helper model writes them once from the description; edit them here, or press Rebuild to have them written again. Leave your own tags empty to use the helper's.</div>
+        <div class="hint">With a tag-style (anime SDXL) model, these tags describe this character's looks (hair, eyes, build, clothing) in every picture, so they stay the same. The helper model writes them once from the description; edit them here, or press Rebuild to have them written again. Leave your own tags empty to use the helper's.</div>
         <textarea class="short" id="imTags" rows="3" placeholder="Written automatically the first time a picture is drawn with a tag-style model."></textarea>
         ${story.nsfw ? `<label style="margin-top:8px">Adult picture tags</label><div class="hint">A separate tag set used ONLY for this character's adult pictures (nude, the positions, the finishes...), so nudity never leaks into everyday pictures and everyday clothes never leak into adult ones. Write who they are (subject count, hair, eyes, skin, build) plus any adult words you want. Empty = the everyday tags above, without their clothing.</div>
         <textarea class="short" id="imTagsAdult" rows="2" placeholder="e.g. 1girl, shoulder-length hair, black hair, brown eyes, dark skin, slim, nude"></textarea>` : ""}
@@ -875,6 +879,23 @@ function showCharacter(slug, tab = "Bio") {
       e.target.disabled = false;
     };
     $("chSheetFill").onclick = () => sheetFill(slug, () => showCharacter(slug, "Bio"));
+    const invent = async (fresh, btn) => {
+      const boxes = { appearance: "chApp", personality: "chPers", bio: "chBioText" };
+      if (fresh && Object.values(boxes).some((id) => $(id).value.trim()) && !confirm("Replace the looks, personality and bio in the boxes with new made-up ones? (Nothing is saved until you press Save.)")) return;
+      btn.disabled = true; $("chInventNote").textContent = "Making them up…";
+      try {
+        const r = await api(`/stories/${story.id}/cast/invent`, { method: "POST", body: { name: $("chName").value, appearance: $("chApp").value, personality: $("chPers").value, bio: $("chBioText").value, idea: $("chIdea").value, fresh } });
+        const f = r.fields || {};
+        if (f.name && !$("chName").value.trim()) $("chName").value = f.name;
+        for (const [k, id] of Object.entries(boxes)) if (f[k]) $(id).value = f[k];
+        const told = !r.mentioned && !$("chAuthor").checked;
+        if (told) $("chAuthor").checked = true;    // the narrator only knows a made-up character from this card
+        $("chInventNote").textContent = Object.keys(f).length ? `Made up: ${Object.keys(f).map((k) => ({ appearance: "looks", bio: "bio", personality: "personality", name: "name" })[k]).join(", ")}.${told ? " “Tell the narrator about them” is now ticked, so the narrator knows who they are." : ""} Edit anything, then ${isNew ? "Create character" : "Save"}.` : "Every box is already filled in.";
+      } catch (err) { $("chInventNote").textContent = err.message; }
+      btn.disabled = false;
+    };
+    $("chInvent").onclick = (e) => invent(false, e.target);
+    $("chInventAll").onclick = (e) => invent(true, e.target);
     $("chBioSuggest").onclick = async (e) => {
       e.target.disabled = true; status("chStatus", "Reading what the story says about them…");
       try { const r = await api(`/stories/${story.id}/cast/${slug}/bio-suggest`, { method: "POST" }); $("chBioText").value = r.bio; status("chStatus", "Edit it if it isn't right, then Save."); }
@@ -1184,6 +1205,8 @@ function videoSettingsHtml(cfg) {
       <label>Video workflow (the 🎬 Animate button): turns one picture into a short clip. <b>Leave it empty to use the built-in one for the video model chosen below</b> (MiniMax H3 or Wan 2.2, fitted to the files ComfyUI has). Your own needs {{ref1}} in a LoadImage node and a SaveVideo node. Also {{prompt}} {{negative}} {{seed}} {{width}} {{height}}</label>
       <textarea class="short" data-f="video_workflow" rows="5" placeholder="Empty = the built-in workflow for the chosen video model">${esc(p.video_workflow || "")}</textarea>
       <button class="startervideo" type="button">Insert Wan 2.2 workflow</button> <button class="startervideoh3" type="button">Insert MiniMax H3 workflow</button> <label class="btnlike wfimp" title="Import a workflow saved from ComfyUI (Export API / Save (API Format)). The app puts its placeholders in for you.">📂 Import workflow file…<input type="file" class="wfimport" data-kind="video" accept=".json,application/json" hidden></label><span class="hint wfnote"></span>
+      <label>AI for the ✨ draft button <small class="hint">(only used when you press ✨ Write a draft in the Animate window: the AI looks at the picture and writes a long prompt. Making a video never calls an AI by itself. Empty = the story's narrator)</small></label>
+      <select data-f="video_script_model"><option value="">The story's narrator AI</option>${p.video_script_model ? `<option value="${esc(p.video_script_model)}" selected>${esc(p.video_script_model.replace("|", ": "))}</option>` : ""}</select>
       <div class="grid2" style="grid-template-columns:2fr 1fr"><div><label>Video model <small class="hint">(a diffusion model in ComfyUI's models folder; empty = the one named in the workflow)</small></label>
         <select data-f="video_model"><option value="">Use the one in the workflow</option>${p.video_model ? `<option value="${esc(p.video_model)}" selected>${esc(p.video_model)}</option>` : ""}</select></div><div class="vmnote hint" style="align-self:end"></div></div>
       <label>Video LoRAs <small class="hint">(applied to every video; one per line: name @ strength | trigger words. The trigger words are filled in when you press Add and are added to the motion prompt)</small></label>
@@ -1198,6 +1221,9 @@ function videoSettingsHtml(cfg) {
         <label>Adult video workflow <small class="hint">(its own drop-in ComfyUI workflow for adult clips; empty = the everyday workflow above, or the built-in one)</small></label>
         <textarea class="short" data-f="video_nsfw_workflow" rows="5" placeholder="Empty = the everyday video workflow">${esc(p.video_nsfw_workflow || "")}</textarea>
         <button class="startervideo" type="button">Insert Wan 2.2 workflow</button> <button class="startervideoh3" type="button">Insert MiniMax H3 workflow</button> <label class="btnlike wfimp" title="Import a workflow saved from ComfyUI (Export API / Save (API Format)). The app puts its placeholders in for you.">📂 Import workflow file…<input type="file" class="wfimport" data-kind="video" accept=".json,application/json" hidden></label><span class="hint wfnote"></span>
+        <label>Video prompt style <small class="hint">(the default for 🎬 Animate, Animate all and automatic animating; the Animate window can change it for one clip. New = ready-made prompts for positions and finishes and your own full prompts, with the img2vid workflow. Older = the short prompt and workflow from 1.8.1 for every clip)</small></label>
+        <select data-f="video_prompt_style"><option value="new"${p.video_prompt_style === "older" ? "" : " selected"}>New prompts (ready-made / full prompt)</option><option value="older"${p.video_prompt_style === "older" ? " selected" : ""}>Older prompts (short prompt, 1.8.1 workflow)</option></select>
+        <label>Clip length for adult videos <small class="hint">(seconds; used by a workflow that has a length box, such as img2vid. Default 10)</small></label><input type="number" min="2" max="30" step="1" data-f="video_nsfw_seconds" value="${esc(String(p.video_nsfw_seconds || 10))}" style="max-width:100px">
         <label>Adult video model</label><select data-f="video_nsfw_model"><option value="">Same as the everyday one</option>${p.video_nsfw_model ? `<option value="${esc(p.video_nsfw_model)}" selected>${esc(p.video_nsfw_model)}</option>` : ""}</select>
         <label>Adult video LoRAs <small class="hint">(replace the everyday video LoRAs; one per line: name @ strength | trigger words, filled in when you press Add)</small></label>
         <textarea class="short" data-f="video_nsfw_loras" rows="2" placeholder="empty = the everyday ones">${esc(p.video_nsfw_loras || "")}</textarea>
@@ -1229,6 +1255,13 @@ function bindVideoSettings(cfg) {
     const vid = o.models || [], rest = (o.all_models || []).filter((m) => !vid.includes(m));
     const modelOpts = (first, curv) => { const extra = curv && !vid.includes(curv) && !rest.includes(curv) ? [curv] : []; return `<option value="">${first}</option>` + (vid.length ? `<optgroup label="Video models">${vid.map((m) => opt(m, true)).join("")}</optgroup>` : "") + (rest.length ? `<optgroup label="Other models">${rest.map((m) => opt(m, true)).join("")}</optgroup>` : "") + extra.map((m) => opt(m, false)).join(""); };
     sel.innerHTML = modelOpts("Built-in default (MiniMax H3 if installed) / the one in the workflow", cur); sel.value = cur;
+    try {      // the AI that writes the video script: any writing AI that is set up
+      const mo = await api("/model-options"), ssel = q('[data-f="video_script_model"]'), scur = p.video_script_model || "";
+      ssel.innerHTML = `<option value="">The story's narrator AI</option>` + (mo.text || []).filter((x) => x.models && x.models.length && (x.local ? x.ready : x.has_key)).map((x) =>
+        `<optgroup label="${esc(x.name)}">${x.models.map((m) => `<option value="${esc(x.id + "|" + m.id)}">${esc(m.id)}</option>`).join("")}</optgroup>`).join("");
+      if (scur && ![...ssel.options].some((o) => o.value === scur)) ssel.insertAdjacentHTML("beforeend", `<option value="${esc(scur)}">${esc(scur.replace("|", ": "))}</option>`);
+      ssel.value = scur;
+    } catch (e) { /* the list stays as it was */ }
     const asel = ad && ad.querySelector('[data-f="video_nsfw_model"]'), acur = p.video_nsfw_model || "";
     if (asel) { asel.innerHTML = modelOpts("Same as the everyday one", acur); asel.value = acur; }
     const vl = o.video_loras || [], ol = (o.loras || []).filter((l) => !vl.includes(l)), lo = (l) => `<option value="${esc(l)}">${esc(l)}</option>`;
@@ -1268,11 +1301,11 @@ function imgProvCard(p, i) {
   const nice = { gemini: "Gemini", xai: "Grok (xAI)", openai: "OpenAI", comfyui: "Local (ComfyUI)" }[p.id] || p.name;
   return `<details class="fold iprov" data-i="${i}" data-pid="${esc(p.id)}"><summary><b>${esc(nice)}</b> <small class="ipstat">${comfy ? "checking…" : p.has_key ? "key saved" : "needs a key"}</small></summary>
     <div class="grid2" style="grid-template-columns:2fr 1fr"><div><label>Address</label><input data-f="base_url" value="${esc(p.base_url || "")}"></div>
-      <div class="imodel"><label>${comfy ? "Checkpoint file" : "Model"}</label><input data-f="model" value="${esc(p.model || "")}" placeholder="${comfy ? "e.g. illustriousXL.safetensors" : ""}"></div></div>
+      <div class="imodel"><label>${comfy ? "Checkpoint file" : "Model"}</label><input data-f="model" value="${esc(p.model || "")}" placeholder="${comfy ? "e.g. my-model.safetensors" : ""}"></div></div>
     <div class="hint imnote"></div>
     <label>Prompt style</label><select data-f="prompt_style">
       <option value="natural" ${(p.prompt_style || (comfy ? "tags" : "natural")) === "natural" ? "selected" : ""}>Sentences (Gemini, OpenAI, xAI, most new models)</option>
-      <option value="tags" ${(p.prompt_style || (comfy ? "tags" : "natural")) === "tags" ? "selected" : ""}>Tags (anime SDXL models: Animagine, Illustrious, NoobAI)</option></select>
+      <option value="tags" ${(p.prompt_style || (comfy ? "tags" : "natural")) === "tags" ? "selected" : ""}>Tags (anime SDXL models: Illustrious, NoobAI)</option></select>
     <div class="hint psnote"></div>
     <label>Reference pictures</label><select data-f="ref_mode">
       <option value="characters" ${(p.ref_mode || (comfy ? "one_character" : "characters")) === "characters" ? "selected" : ""}>One saved picture of each character in the scene (online services)</option>
@@ -1790,7 +1823,7 @@ async function showArtDialog(opts = {}) {
       ${c.sample ? `<div class="hint">e.g. ${esc(c.sample)}</div>` : ""}</div>
     <label>How they look (edit freely; this is what the artist is told)</label>
     <textarea class="short aDesc" rows="3" placeholder="age, hair, eyes, build, clothing, distinctive features…">${esc(c.appearance || "")}</textarea>
-    <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button class="aDescribe" title="Have the text model write this from what the story says about them">Suggest from the story</button></div>
+    <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button class="aDescribe" title="Have the text model write this from what the story says about them">Suggest from the story</button><button class="aInvent" title="The story says little or nothing about how they look: make a look up that fits the story">🎲 Make one up</button></div>
     <label>Notes for this drawing (optional, e.g. “glasses, scar over the left eye, darker hair”)</label><input class="aNotes">
     <div class="actions"><button class="aSkip">Not now</button><button class="aNever danger" title="Never ask about this character again">Never</button><button class="primary aDraw">Draw 4 options</button></div>
     <div class="aStatus hint"></div><div class="aResult"></div></div>`;
@@ -1875,6 +1908,11 @@ async function showArtDialog(opts = {}) {
     else if (b.classList.contains("aNever")) {
       if (!confirm(`Never offer art for ${name} again in this story?`)) return;
       await api(`/stories/${story.id}/art-suggestions/dismiss`, { method: "POST", body: { names: [name] } }); el.remove(); refreshArtSuggestions();
+    } else if (b.classList.contains("aInvent")) {
+      const status = el.querySelector(".aStatus"); b.disabled = true; status.textContent = "Making up a look…";
+      try { const r = await api(`/stories/${story.id}/cast/invent`, { method: "POST", body: { name, fresh: true } }); el.querySelector(".aDesc").value = r.fields.appearance || el.querySelector(".aDesc").value; status.textContent = "Made up to fit the story. Edit it if it isn't what you picture."; }
+      catch (err) { status.textContent = err.message; }
+      b.disabled = false;
     } else if (b.classList.contains("aDescribe")) {
       const status = el.querySelector(".aStatus"); b.disabled = true; status.textContent = "Reading what the story says about them…";
       try { const r = await api(`/stories/${story.id}/cast/describe`, { method: "POST", body: { name } }); el.querySelector(".aDesc").value = r.appearance; status.textContent = "Edit it if it isn't what you picture."; }

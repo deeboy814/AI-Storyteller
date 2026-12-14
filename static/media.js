@@ -116,11 +116,11 @@
       try { const r = await fetch(`/api/videos?url=${encodeURIComponent(bar.dataset.url)}`, { method: "DELETE" }); await refreshVideos(); bar.outerHTML = videoBar(bar.dataset.url); if (window.noteBinned) noteBinned(r.headers.get("x-picture-bin")); } catch (err) { note.textContent = err.message; }
       return;
     }
-    const ask = await animateDialog();
+    const ask = await animateDialog(bar.dataset.url);
     if (!ask) return;
     an.disabled = true;
     try {
-      const r = await api("/videos/animate", { method: "POST", body: { url: bar.dataset.url, motion: ask.motion, motion_strength: ask.strength, adult: ask.adult, story: (typeof story !== "undefined" && story) ? story.id : "" } });
+      const r = await api("/videos/animate", { method: "POST", body: { url: bar.dataset.url, ...(ask.lora_strengths ? { lora_strengths: ask.lora_strengths } : {}), motion: ask.motion, motion_strength: ask.strength, adult: ask.adult, ...(ask.style ? { style: ask.style } : {}), ...(ask.prompt !== undefined ? { prompt: ask.prompt } : {}), story: (typeof story !== "undefined" && story) ? story.id : "" } });
       const job = await watchJob(r.job, (j) => { note.textContent = j.current || "Working…"; });
       if (job.status === "error") throw new Error(job.error);
       await refreshVideos(); const url = bar.dataset.url; bar.outerHTML = videoBar(url); const nb = document.querySelector(`.vidbar[data-url="${url}"] .vidnote`); if (nb) nb.textContent = "✔ Video made. The picture is kept: use 🖼 Show the picture to swap back.";
@@ -173,19 +173,72 @@
   };
 
   // The Animate question: what should move, and (in a story with adult content on) whether this is an adult clip, which uses the adult video model and LoRAs.
-  window.animateDialog = () => new Promise((resolve) => {
+  window.animateDialog = (url) => new Promise(async (resolve) => {
     const adultOk = typeof story !== "undefined" && story && story.nsfw;
+    let saved = "", loras = [], style = "new";
+    if (adultOk && url) { try { const got = await fetch(`/api/videos/prompt?url=${encodeURIComponent(url)}`).then((r) => r.json()); saved = got.prompt || ""; style = got.style || "new"; } catch (e) { /* no saved prompt */ } }
+    const esc = (t) => String(t).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+    const loraName = (n) => n.split(/[\\/]/).pop().replace(/\.safetensors$/i, "");
+    const loraRows = () => loras.map((l, i) => {
+      const slider = /slider/i.test(l.name);      // a slider LoRA works both ways: below zero is its opposite effect
+      const lo = Math.min(slider ? -3 : 0, l.value, l.default), hi = Math.max(slider ? 3 : 1.5, l.value, l.default);
+      return `<div style="margin:6px 0"><label style="margin:0;overflow-wrap:anywhere">${esc(loraName(l.name))}: <b id="anLv${i}">${l.value}</b> <small class="hint">(workflow: ${l.default}${/turbo/i.test(l.name) ? "; the speed LoRA, changing it can spoil the picture quality" : ""}${slider ? "; below 0 works the opposite way" : ""})</small></label>
+        <input type="range" class="anlora" data-i="${i}" min="${lo}" max="${hi}" step="0.05" value="${l.value}" aria-label="${esc(loraName(l.name))} strength" style="width:100%"></div>`;
+    }).join("");
     const ov = document.createElement("div");
     ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;display:flex;align-items:center;justify-content:center;padding:16px";
-    ov.innerHTML = `<div class="card" style="max-width:460px;width:100%"><h3 style="margin-top:0">🎬 Animate</h3>
-      <label>What should move?</label><textarea id="anMotion" rows="3" placeholder="Empty = gentle breathing and a little hair and clothing motion"></textarea>
-      ${adultOk ? `<label>Kind of video</label><select id="anAdult"><option value="">Automatic (adult if the picture or your words are explicit)</option><option value="1">Adult: use the adult video model and LoRAs</option><option value="0">Everyday: use the normal video model and LoRAs</option></select>` : ""}
-      <label>Motion strength</label><select id="anStr"><option value="">Automatic (gentler for close-ups)</option><option value="gentle">Gentle</option><option value="normal">Normal</option><option value="strong">Strong (full motion LoRAs)</option></select>
+    ov.innerHTML = `<div class="card" style="max-width:${adultOk ? 680 : 460}px;width:100%;max-height:92vh;overflow:auto"><h3 style="margin-top:0">🎬 Animate</h3>
+      <label>What should move?</label><textarea id="anMotion" rows="2" style="min-height:0;height:58px" placeholder="Empty = gentle breathing and a little hair and clothing motion"></textarea>
+      ${adultOk ? `<label>Kind of video</label><select id="anAdult"><option value="">Automatic (adult if the picture or your words are explicit)</option><option value="1">Adult: use the adult video model and LoRAs</option><option value="0">Everyday: use the normal video model and LoRAs</option></select>
+      <label>Prompt style <small class="hint">(for this clip; the default is set under Picture makers → Adult (NSFW) videos)</small></label><select id="anStyle"><option value="new"${style === "older" ? "" : " selected"}>New: ready-made prompts for positions and finishes, or your full prompt</option><option value="older"${style === "older" ? " selected" : ""}>Older: the short prompt and 1.8.1 workflow</option></select>
+      <div id="anNewBox"><label>Full video prompt <small class="hint">(optional. Used exactly as written, and kept as this picture's default until you empty the box. While a full prompt is used (yours or a ready-made one), “What should move?” has no effect: change the movement inside the prompt. Empty = positions and finishes use their ready-made prompt with the character's description filled in; other pictures use the short prompt. No AI is asked unless you press ✨.)</small></label>
+      <textarea id="anPrompt" rows="8" style="font-size:12.5px;min-height:0;height:170px" placeholder="Empty = the ready-made prompt (positions and finishes) or the short prompt">${String(saved).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</textarea>
+      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin:4px 0"><button type="button" id="anDraft" title="An AI looks at the picture and writes a full prompt in the layout of your video workflow's own prompt. Nothing is kept until you press Make the video.">✨ Write a draft with the AI</button><button type="button" id="anClear">Empty the box</button><span class="hint" id="anPNote">${saved ? "A saved prompt for this picture is in the box." : ""}</span></div></div>` : ""}
+      <div id="anLoras"></div>
+      <div id="anStrBox"><label>Motion strength</label><select id="anStr"><option value="">Automatic</option><option value="gentle">Gentle</option><option value="normal">Normal</option><option value="strong">Strong (full motion LoRAs)</option></select></div>
       <div class="actions" style="margin-top:10px"><button type="button" id="anCancel">Cancel</button><button type="button" id="anGo" class="primary">Make the video</button></div></div>`;
     document.body.appendChild(ov);
     const done = (v) => { ov.remove(); resolve(v); };
     ov.querySelector("#anCancel").onclick = () => done(null);
-    ov.querySelector("#anGo").onclick = () => { const a = ov.querySelector("#anAdult"); done({ motion: ov.querySelector("#anMotion").value.trim(), strength: ov.querySelector("#anStr").value, adult: a && a.value !== "" ? a.value === "1" : null }); };
+    const val = (id) => { const e = ov.querySelector(id); return e ? e.value : ""; };
+    ov.querySelector("#anGo").onclick = () => {
+      const a = ov.querySelector("#anAdult"), older = val("#anStyle") === "older", pr = older ? null : ov.querySelector("#anPrompt");
+      const sliding = loras.length && !older && !(a && a.value === "0");      // the sliders take the place of Motion strength
+      done({ motion: val("#anMotion").trim(), strength: sliding ? "" : val("#anStr"), adult: a && a.value !== "" ? a.value === "1" : null, ...(pr ? { prompt: pr.value.trim() } : {}), ...(adultOk ? { style: older ? "older" : "new" } : {}),
+        ...(sliding ? { lora_strengths: Object.fromEntries([...ov.querySelectorAll(".anlora")].map((e) => [loras[e.dataset.i].name, Number(e.value)])) } : {}) });
+    };
+    // The sliders come in after the window is open: finding out which LoRAs are installed may mean starting ComfyUI. Made before then = the remembered strengths are used.
+    if (adultOk && url) (async () => {
+      const box = ov.querySelector("#anLoras"), kind = ov.querySelector("#anAdult"), sty = ov.querySelector("#anStyle");
+      const swap = () => {
+        const older = sty.value === "older", off = kind.value === "0" || older;
+        box.style.display = off ? "none" : ""; ov.querySelector("#anNewBox").style.display = older ? "none" : "";
+        ov.querySelector("#anStrBox").style.display = off || !loras.length ? "" : "none";
+      };
+      kind.addEventListener("change", swap); sty.addEventListener("change", swap); swap();
+      const wait = setTimeout(() => { box.innerHTML = '<div class="hint">Checking which LoRAs are installed…</div>'; }, 700);
+      let found = [];
+      try { found = (await api(`/videos/loras?url=${encodeURIComponent(url)}`)).loras || []; } catch (e) { /* no sliders */ }
+      clearTimeout(wait);
+      loras = found;
+      box.innerHTML = loras.length ? `<label>LoRA strengths <small class="hint">(positions and finishes; only the LoRAs ComfyUI has are listed. 0 = off. Your settings are remembered for all position and finish videos, including Animate all, when you press Make the video. They apply when the ready-made prompt or your own full prompt is used.)</small></label>${loraRows()}
+      <div class="actions" style="justify-content:flex-start;margin:4px 0"><button type="button" id="anLoraReset">Back to the workflow's strengths</button></div>` : "";
+      box.querySelectorAll(".anlora").forEach((e) => e.oninput = () => { box.querySelector("#anLv" + e.dataset.i).textContent = Number(e.value); });
+      if (loras.length) box.querySelector("#anLoraReset").onclick = () => box.querySelectorAll(".anlora").forEach((e) => { e.value = loras[e.dataset.i].default; e.oninput(); });
+      swap();
+    })();
+    if (adultOk) {
+      ov.querySelector("#anClear").onclick = () => { ov.querySelector("#anPrompt").value = ""; ov.querySelector("#anPNote").textContent = "Empty: the app builds the prompt (and the saved one is forgotten when you press Make the video)."; };
+      ov.querySelector("#anDraft").onclick = async (e) => {
+        const b = e.target, note = ov.querySelector("#anPNote"), a = ov.querySelector("#anAdult");
+        b.disabled = true; note.textContent = "The AI is looking at the picture and writing… (up to a minute)";
+        try {
+          const r = await api("/videos/script-draft", { method: "POST", body: { url, story: story.id, motion: val("#anMotion").trim(), adult: a && a.value !== "" ? a.value === "1" : null } });
+          ov.querySelector("#anPrompt").value = r.prompt; note.textContent = "Draft written. Edit it if you like; it is kept when you press Make the video.";
+        } catch (err) { note.textContent = err.message; }
+        b.disabled = false;
+      };
+    }
     ov.querySelector("#anMotion").focus();
   });
 
