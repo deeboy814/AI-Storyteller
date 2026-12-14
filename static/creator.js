@@ -72,7 +72,7 @@ async function showStoryForm(s) {
           ${D.sheets.on ? `<div class="field"><label>📋 Character sheet <small class="muted">(optional: stats separated by semicolons or one per line, e.g. Level: 3; HP: 40/40; Strength: 12)</small></label><textarea class="short" data-k="sheetStats" rows="2">${esc(c.sheetStats || "")}</textarea><input data-k="sheetNotes" value="${esc(c.sheetNotes || "")}" placeholder="Sheet notes: skills, gear, abilities"></div>` : ""}
           <div class="cfiles">${c.files.map((f, j) => `<figure class="mood"><img src="${f.url}" alt=""><figcaption>${esc(f.mood)} <button class="x cfdel" data-i="${i}" data-j="${j}" title="Remove">×</button></figcaption></figure>`).join("")}
             <label class="btnlike">＋ Pictures<input type="file" class="cfile" data-i="${i}" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden></label></div>
-          <div class="actions" style="justify-content:flex-start"><button class="danger crm" data-i="${i}">Remove character</button></div></div>`).join("") || '<p class="hint">No characters yet.</p>'}</div>
+          <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><input class="cidea" data-i="${i}" maxlength="300" placeholder="Optional idea, e.g. a retired smuggler who runs the inn" style="flex:1;min-width:200px"><button class="aibtn cinvent" data-i="${i}" title="Make up this character's empty boxes (name, looks, personality, bio) to fit the story prompt">🎲 Make up the empty boxes</button><button class="danger crm" data-i="${i}">Remove character</button></div><div class="hint cinote" data-i="${i}"></div></div>`).join("") || '<p class="hint">No characters yet.</p>'}</div>
       <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="castAdd">＋ Add a character</button>${aiBtn("aiCast", "Suggest the cast from the prompt")}<span class="hint" id="castNote"></span></div>`,
     "Story start": () => `<h3>Prologue <small class="muted">(optional)</small></h3><div class="hint">The events leading up to the story. Shown at the start (collapsible) and known to the narrator as background.</div>
       <textarea id="fPro" style="min-height:140px">${esc(D.prologue)}</textarea>${aiBtn("aiPro", "Write a prologue from the prompt")}
@@ -151,6 +151,15 @@ async function showStoryForm(s) {
       document.querySelectorAll(".crm").forEach((b) => b.onclick = () => { collect(); D.cast.splice(+b.dataset.i, 1); render(); });
       document.querySelectorAll(".cfile").forEach((inp) => inp.onchange = () => { collect(); D.cast[+inp.dataset.i].files.push(...pick(inp)); render(); });
       document.querySelectorAll(".cfdel").forEach((b) => b.onclick = () => { collect(); D.cast[+b.dataset.i].files.splice(+b.dataset.j, 1); render(); });
+      document.querySelectorAll(".cinvent").forEach((b) => b.onclick = async () => {
+        collect(); const i = +b.dataset.i, c = D.cast[i], noteEl = document.querySelector(`.cinote[data-i="${i}"]`), idea = document.querySelector(`.cidea[data-i="${i}"]`).value;
+        b.disabled = true; noteEl.textContent = "Making them up…";
+        try {
+          const r = await api("/suggest", { method: "POST", body: { kind: "character", title: D.title, base_prompt: D.base_prompt, character: { name: c.name, appearance: c.appearance, personality: c.personality, bio: c.bio }, idea, cast: D.cast.map((x) => ({ name: x.name })), ...modelOf() } });
+          for (const k of ["name", "appearance", "personality", "bio"]) if (r.result[k] && !String(c[k] || "").trim()) c[k] = r.result[k];
+          render(); const n = document.querySelector(`.cinote[data-i="${i}"]`); if (n) n.textContent = "Made up to fit the story. Edit anything you like.";
+        } catch (err) { noteEl.textContent = err.message; b.disabled = false; }
+      });
       ai("aiCast", "cast", "castNote", (list) => { collect(); const have = new Set(D.cast.map((c) => c.name.trim().toLowerCase())); let n = 0; for (const c of list) { if (!c.name || have.has(String(c.name).toLowerCase())) continue; D.cast.push({ name: c.name, appearance: c.appearance || "", personality: c.personality || "", bio: c.bio || "", files: [] }); n++; } render(); note("castNote", `Added ${n} character${n === 1 ? "" : "s"}. Edit them as you like.`); });
     }
     if (tab === "Story start") {

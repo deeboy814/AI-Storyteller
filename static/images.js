@@ -343,6 +343,7 @@ function artTabHtml() {
     <label class="chk"><input type="checkbox" id="artAuto" ${a.auto ? "checked" : ""}> Auto-illustrate: the narrator flags visually striking turns and a picture is drawn for them (uses image credits)</label>
     <label class="chk"><input type="checkbox" id="artSuggest" ${a.suggest !== false ? "checked" : ""}> Offer to create art for named characters that have none (you can always skip or say never)</label>
     <label class="chk"><input type="checkbox" id="artNewchar" ${a.newchar ? "checked" : ""}> Let the narrator flag new named characters as they appear, so the app can offer to draw them (off by default; works with the offer above)</label>
+    <label class="chk"><input type="checkbox" id="artInvent" ${a.invent ? "checked" : ""}> Make up a description for new characters the story does not describe: when a flagged character joins the cast with no looks, the helper model makes up their looks (and personality and bio, if those are empty too) to fit the story. One small helper call per new character; works with the switch above (off by default)</label>
     <label class="chk"><input type="checkbox" id="artPort" ${a.portraits !== false ? "checked" : ""}> Show character mood portraits above their lines (set them up in 🎭 Cast)</label>
     <label class="chk"><input type="checkbox" id="artExtMoods" ${a.extended_moods ? "checked" : ""}> Use the extended set of mood pictures: new characters get the extended set by default (not just the basic one), and from the second turn on the narrator is reminded each turn to use the whole range of a character's moods instead of mostly normal and smile (off by default).</label>
     <label class="chk"><input type="checkbox" id="artSceneTpl" ${a.scene_template ? "checked" : ""}> Build scene picture prompts in the app (free): from the reply's portrait tags, the place and the most active sentence, instead of asking the AI. Simpler than the AI's, but costs no model call per picture (a scene frame the narrator wrote itself is always used first).</label>
@@ -374,7 +375,7 @@ function artTabInit() { const a = (story && story.art) || {}; if ($("artSceneWhe
   $("artSettingGen").onclick = async (e) => { e.target.disabled = true; $("artSettingNote").textContent = "Writing…"; try { const r = await api(`/stories/${story.id}/art/setting`, { method: "POST" }); $("artSetting").value = r.art.setting; $("artSettingNote").textContent = "Done. Edit if you like, then Save."; } catch (err) { $("artSettingNote").textContent = err.message; } e.target.disabled = false; }; $("artSize").value = a.size || "portrait"; $("artSceneDisp").value = a.scene_display || "normal"; $("artSceneScale").value = a.scene_scale || "normal"; $("artPsize").value = a.portrait_size || "medium"; $("artPshape").value = a.portrait_shape || "landscape"; }
 async function artTabSave() {
   story = await api(`/stories/${story.id}/art`, { method: "PUT", body: {
-    direction: $("artDir").value, setting: $("artSetting").value, negative: $("artNeg").value, size: $("artSize").value, portrait_size: $("artPsize").value, portrait_shape: $("artPshape").value, auto: $("artAuto").checked, suggest: $("artSuggest").checked, newchar: $("artNewchar").checked, exact_moods: $("artExact").checked, outfits: $("artOutfits").checked, action_moods: $("artAction").checked, scene_template: $("artSceneTpl").checked, extended_moods: $("artExtMoods").checked, scene_often: $("artOften").checked, scene_gap: Math.max(1, Math.min(20, +$("artSceneGap").value || 1)), scene_where: $("artSceneWhere").value, scene_display: $("artSceneDisp").value, scene_scale: $("artSceneScale").value, now_card: $("artNow").checked, now_free: $("artNowFree").checked, scene_nsfw_auto: $("artSceneNs").checked, now_nsfw_auto: $("artNowNs").checked, now_pic: $("artNowPic").value, portraits: $("artPort").checked } });
+    direction: $("artDir").value, setting: $("artSetting").value, negative: $("artNeg").value, size: $("artSize").value, portrait_size: $("artPsize").value, portrait_shape: $("artPshape").value, auto: $("artAuto").checked, suggest: $("artSuggest").checked, newchar: $("artNewchar").checked, invent: $("artInvent").checked, exact_moods: $("artExact").checked, outfits: $("artOutfits").checked, action_moods: $("artAction").checked, scene_template: $("artSceneTpl").checked, extended_moods: $("artExtMoods").checked, scene_often: $("artOften").checked, scene_gap: Math.max(1, Math.min(20, +$("artSceneGap").value || 1)), scene_where: $("artSceneWhere").value, scene_display: $("artSceneDisp").value, scene_scale: $("artSceneScale").value, now_card: $("artNow").checked, now_free: $("artNowFree").checked, scene_nsfw_auto: $("artSceneNs").checked, now_nsfw_auto: $("artNowNs").checked, now_pic: $("artNowPic").value, portraits: $("artPort").checked } });
 }
 
 // ---------- Cast: character cards, and a character view with Bio / Key events / Images ----------
@@ -696,7 +697,7 @@ function showCharacter(slug, tab = "Bio") {
         ${(() => { const sp = c.species && (story.species || {})[c.species.toLowerCase()]; const rl = sp ? [["main", "look"], ["male", "male"], ["female", "female"], ["daily", "daily clothing"], ["combat", "combat clothing"]].map(([k, l]) => [l, k === "main" ? sp.reference_url : (sp.refs || {})[k]]).filter((x) => x[1]) : []; return sp && rl.length
           ? `<div class="spref">${rl.map(([l, u]) => `<img src="${thumbUrl(u, 200)}" alt="${esc(l)}" title="${esc(sp.name)}: ${esc(l)}">`).join("")}<div class="hint"><b>${esc(sp.name)} reference ${rl.length > 1 ? "pictures" : "picture"}.</b> New characters of this species are drawn from them (the one of their sex, and their clothing), so they share its look but have their own face. Change them under 🖼 Art → Overview → Species &amp; makers.</div></div>`
           : `<div class="hint">The first picture drawn for a new species becomes its reference: later characters of that species keep its look (skin, crests, build) but are drawn as their own person. Species traits are written under 🖼 Art → Overview → Species &amp; makers.</div>`; })()}
-        <label>How they look <small class="hint">(what the artist is told: age, hair, eyes, build, clothing, distinctive features)</small></label><textarea class="short" id="chApp" rows="3">${esc(c.appearance)}</textarea>
+        <label>How they look <small class="hint">(what the artist is told: age, hair, eyes, build, clothing, distinctive features)${(c.invented || []).length ? ` <b>🎲 Made up by the app</b> (the story did not describe them): change it if you like` : ""}</small></label><textarea class="short" id="chApp" rows="3">${esc(c.appearance)}</textarea>
         <label>Face in words <small class="hint">(optional. Picture makers that cannot take reference pictures, like UnCanny, only know a face from words: this is put first in every picture prompt, so the face stays the same. Hair colour belongs here too)</small></label><textarea class="short" id="chFace" rows="3" placeholder="e.g. oval face, soft jawline, dark brown almond eyes, straight thin brows, small nose, full lips, fair skin, shoulder-length dark brown bob with straight bangs">${esc(c.face || "")}</textarea>
         ${isNew ? "" : '<div class="actions" style="justify-content:flex-start;margin:2px 0 6px"><button id="chFaceWrite" type="button" title="A helper model that can see pictures describes their face from their normal picture. Nothing is saved until you press Save.">👁 Describe the face from their picture</button><span class="hint" id="chFaceNote"></span></div>'}
         ${!isNew && ((config.image_providers || []).find((x) => x.type === "comfyui") || {}).anima_ref && (c.moods || {})["normal 1"] ? `<label>Same face: head cut <small class="hint">(outfit, action, Right now and one-character scene pictures copy only this part of “normal 1”. It should show the whole head and hair and as little clothing as possible. Saved when you let go of the slider.)</small></label>
@@ -709,6 +710,9 @@ function showCharacter(slug, tab = "Bio") {
       <label>Bio <small class="hint">(who they are in your story: role, history, relationships)</small></label><textarea class="short" id="chBioText" rows="5">${esc(c.bio || "")}</textarea>
       <label class="chk top"><input type="checkbox" id="chAuthor" ${c.author ? "checked" : ""}><span><b>Tell the narrator about them</b><span class="hint">Sends this character's looks, personality and bio to the narrator every turn. Off: the bio is only shown here.</span></span></label>
       <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button id="chBioSuggest" ${isNew ? "disabled" : ""}>Suggest a bio from the story</button><button id="chSheetFill" ${isNew ? "disabled" : ""} title="Read the story so far and suggest every box of this character's sheet. Not for early in a story.">✨ Fill the whole sheet from the story…</button></div>
+      <div class="aiBox"><b>🎲 Make up a character</b> <small class="muted">For someone the story has not described yet, or a brand-new character. The AI writes their looks, personality and bio${c.name ? "" : " (and a name)"} to fit this story. Nothing is saved until you press ${isNew ? "Create character" : "Save"}.</small>
+        <input id="chIdea" maxlength="300" placeholder="Optional idea, e.g. a grumpy old blacksmith who owes the guild money" style="margin-top:6px">
+        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><button id="chInvent" type="button" title="Keep what is typed and make up only the empty boxes">🎲 Fill the empty boxes</button><button id="chInventAll" type="button" title="Make up new looks, personality and bio (the name is kept)">Make them all up again</button><span class="hint" id="chInventNote"></span></div></div>
       <div id="chPromptLines"></div><div class="aStatus hint" id="chStatus"></div>
       ${isNew || (story.cast || []).length < 2 ? "" : `<div class="aiBox"><b>Same person as another character?</b> <small class="muted">If the story ended up with this character twice (for example under a nickname and under their full name), fold this entry into the right one: its name becomes an “also called” name there, and its pictures, key events and side-panel row move over.</small>
         <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><select id="chMergeSel">${(story.cast || []).filter((x) => x.slug !== slug).map((x) => `<option value="${esc(x.slug)}">${esc(x.name)}</option>`).join("")}</select><button id="chMerge">Merge ${esc(c.name)} into them</button></div></div>`}
@@ -875,6 +879,23 @@ function showCharacter(slug, tab = "Bio") {
       e.target.disabled = false;
     };
     $("chSheetFill").onclick = () => sheetFill(slug, () => showCharacter(slug, "Bio"));
+    const invent = async (fresh, btn) => {
+      const boxes = { appearance: "chApp", personality: "chPers", bio: "chBioText" };
+      if (fresh && Object.values(boxes).some((id) => $(id).value.trim()) && !confirm("Replace the looks, personality and bio in the boxes with new made-up ones? (Nothing is saved until you press Save.)")) return;
+      btn.disabled = true; $("chInventNote").textContent = "Making them up…";
+      try {
+        const r = await api(`/stories/${story.id}/cast/invent`, { method: "POST", body: { name: $("chName").value, appearance: $("chApp").value, personality: $("chPers").value, bio: $("chBioText").value, idea: $("chIdea").value, fresh } });
+        const f = r.fields || {};
+        if (f.name && !$("chName").value.trim()) $("chName").value = f.name;
+        for (const [k, id] of Object.entries(boxes)) if (f[k]) $(id).value = f[k];
+        const told = !r.mentioned && !$("chAuthor").checked;
+        if (told) $("chAuthor").checked = true;    // the narrator only knows a made-up character from this card
+        $("chInventNote").textContent = Object.keys(f).length ? `Made up: ${Object.keys(f).map((k) => ({ appearance: "looks", bio: "bio", personality: "personality", name: "name" })[k]).join(", ")}.${told ? " “Tell the narrator about them” is now ticked, so the narrator knows who they are." : ""} Edit anything, then ${isNew ? "Create character" : "Save"}.` : "Every box is already filled in.";
+      } catch (err) { $("chInventNote").textContent = err.message; }
+      btn.disabled = false;
+    };
+    $("chInvent").onclick = (e) => invent(false, e.target);
+    $("chInventAll").onclick = (e) => invent(true, e.target);
     $("chBioSuggest").onclick = async (e) => {
       e.target.disabled = true; status("chStatus", "Reading what the story says about them…");
       try { const r = await api(`/stories/${story.id}/cast/${slug}/bio-suggest`, { method: "POST" }); $("chBioText").value = r.bio; status("chStatus", "Edit it if it isn't right, then Save."); }
@@ -1803,7 +1824,7 @@ async function showArtDialog(opts = {}) {
       ${c.sample ? `<div class="hint">e.g. ${esc(c.sample)}</div>` : ""}</div>
     <label>How they look (edit freely; this is what the artist is told)</label>
     <textarea class="short aDesc" rows="3" placeholder="age, hair, eyes, build, clothing, distinctive features…">${esc(c.appearance || "")}</textarea>
-    <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button class="aDescribe" title="Have the text model write this from what the story says about them">Suggest from the story</button></div>
+    <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button class="aDescribe" title="Have the text model write this from what the story says about them">Suggest from the story</button><button class="aInvent" title="The story says little or nothing about how they look: make a look up that fits the story">🎲 Make one up</button></div>
     <label>Notes for this drawing (optional, e.g. “glasses, scar over the left eye, darker hair”)</label><input class="aNotes">
     <div class="actions"><button class="aSkip">Not now</button><button class="aNever danger" title="Never ask about this character again">Never</button><button class="primary aDraw">Draw 4 options</button></div>
     <div class="aStatus hint"></div><div class="aResult"></div></div>`;
@@ -1888,6 +1909,11 @@ async function showArtDialog(opts = {}) {
     else if (b.classList.contains("aNever")) {
       if (!confirm(`Never offer art for ${name} again in this story?`)) return;
       await api(`/stories/${story.id}/art-suggestions/dismiss`, { method: "POST", body: { names: [name] } }); el.remove(); refreshArtSuggestions();
+    } else if (b.classList.contains("aInvent")) {
+      const status = el.querySelector(".aStatus"); b.disabled = true; status.textContent = "Making up a look…";
+      try { const r = await api(`/stories/${story.id}/cast/invent`, { method: "POST", body: { name, fresh: true } }); el.querySelector(".aDesc").value = r.fields.appearance || el.querySelector(".aDesc").value; status.textContent = "Made up to fit the story. Edit it if it isn't what you picture."; }
+      catch (err) { status.textContent = err.message; }
+      b.disabled = false;
     } else if (b.classList.contains("aDescribe")) {
       const status = el.querySelector(".aStatus"); b.disabled = true; status.textContent = "Reading what the story says about them…";
       try { const r = await api(`/stories/${story.id}/cast/describe`, { method: "POST", body: { name } }); el.querySelector(".aDesc").value = r.appearance; status.textContent = "Edit it if it isn't what you picture."; }

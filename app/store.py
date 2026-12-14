@@ -189,7 +189,7 @@ def new_story(title: str, subtitle: str, base_prompt: str, player_name: str = ""
         "models": {},          # this story's AI choices: story / recaps / images -> {"provider", "model"} (empty = use app defaults)
         "user_notes": "",      # standing instructions from the player, sent every turn
         "art": {"direction": "", "negative": "low quality, blurry, deformed hands, watermark, text",
-                "size": "portrait", "auto": False, "portraits": True, "portrait_size": "medium", "portrait_shape": "landscape", "suggest": True, "newchar": False, "exact_moods": False, "action_moods": True, "extended_moods": False, "scene_often": False, "scene_gap": 1, "scene_display": "normal", "scene_scale": "normal", "scene_where": "reply", "auto_backdrop": False, "dynamic_backdrop": False, "now_card": False, "now_pic": "portrait"},
+                "size": "portrait", "auto": False, "portraits": True, "portrait_size": "medium", "portrait_shape": "landscape", "suggest": True, "newchar": False, "invent": False, "exact_moods": False, "action_moods": True, "extended_moods": False, "scene_often": False, "scene_gap": 1, "scene_display": "normal", "scene_scale": "normal", "scene_where": "reply", "auto_backdrop": False, "dynamic_backdrop": False, "now_card": False, "now_pic": "portrait"},
         "art_dismissed": [],   # names the player said never to ask about
         "cast": [],            # characters: name, appearance (for image prompts), moods {mood: portrait url}
         "opening": "",         # the story's first scene (markdown), shown before the first move; ![](intro:It1) shows an intro panel
@@ -222,7 +222,7 @@ STORY_DEFAULTS = {
     "cover": "", "description": "",
     "auto_replies": False, "reply_options": {}, "group_cast": True, "models": {}, "avatar": {}, "avatar_image": "", "user_notes": "", "cast": [], "opening": "", "opening_in_context": True, "intro_images": [],
     "art": {"direction": "", "negative": "low quality, blurry, deformed hands, watermark, text",
-            "size": "portrait", "auto": False, "portraits": True, "portrait_size": "medium", "portrait_shape": "landscape", "suggest": True, "newchar": False, "exact_moods": False, "action_moods": True, "extended_moods": False, "scene_often": False, "scene_gap": 1, "scene_display": "normal", "scene_scale": "normal", "scene_where": "reply", "auto_backdrop": False, "dynamic_backdrop": False, "now_card": False, "now_pic": "portrait"},
+            "size": "portrait", "auto": False, "portraits": True, "portrait_size": "medium", "portrait_shape": "landscape", "suggest": True, "newchar": False, "invent": False, "exact_moods": False, "action_moods": True, "extended_moods": False, "scene_often": False, "scene_gap": 1, "scene_display": "normal", "scene_scale": "normal", "scene_where": "reply", "auto_backdrop": False, "dynamic_backdrop": False, "now_card": False, "now_pic": "portrait"},
     "art_dismissed": [],
 }
 
