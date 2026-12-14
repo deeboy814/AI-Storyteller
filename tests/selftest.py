@@ -995,13 +995,19 @@ def test_layered():
           all(x in system for x in ("STORY-PROMPT", "ALWAYS-LORE", "GULL-LORE", "THE PLAYER'S CHARACTER", "Rook (man, 31)")) and "Long description. Long description. Long description." not in system, system[-900:])
     check("the player's notes are not in the system prompt", "USER-NOTE" not in system and "PINNED:" not in system)
     check("layer 4: the recent turns come before the new message", any("OLD-REPLY" in m["content"] for m in messages[:-1]) and "OLD-REPLY" not in last)
-    order = ["Narrator's turn", "NEW-MOVE", "[Previous History", "SO-FAR-HEAD", "[Recent Events Timeline]", "TIMELINE-MARA", "[Character Relationships]", "Mara: affinity: 64",
+    order = ["Narrator's turn", "THE PLAYER'S MOVE", "NEW-MOVE", "[Previous History", "SO-FAR-HEAD", "[Recent Events Timeline]", "TIMELINE-MARA", "[Character Relationships]", "Mara: affinity: 64",
              "[Current Goal]", "GOAL-LINE", "[Long-term Memory", "<system_note>", "USER-NOTE", "PINNED:", "</system_note>", "[Knowledge Base, for this scene]", "GULL-LORE"]
     pos = [last.find(x) for x in order]
     check("layers 5-10 come in order in the new message", all(p >= 0 for p in pos) and pos == sorted(pos), list(zip(order, pos)))
     mem = last[last.find("[Long-term Memory"):last.find("<system_note>")]
     check("long-term memory holds what the helper AI picked", "MEM-" in mem and mem.count("\n- ") <= 3, mem)
     check("the always-on lore is not repeated at the end", "ALWAYS-LORE" not in last)
+    check("the request ends by naming the move the reply must answer", last.rstrip().endswith("]") and "NEW-MOVE" in last[last.rfind("[Now write"):], last[-300:])
+    from app import layered as lay
+    probe = {**story(sid), "turns": story(sid)["turns"] + [{"role": "user", "text": "PROBE-MOVE: I knock."}]}
+    pl = lay.build(probe, store.load_config(), turn_notes="POINTS-NOTE: Perception +2.")[1][-1]["content"]
+    check("app notes for the move (points spent, dice) come after the move, marked as not the move",
+          pl.find("PROBE-MOVE") < pl.find("Notes from the app") < pl.find("POINTS-NOTE"), pl[:600])
     check("the layered request fits the window", main._est_tokens(system) + main.OLLAMA_OVERHEAD + sum(main._est_tokens(m["content"]) + 6 for m in messages) + limit <= 8192)
 
     c = store.load_config()
