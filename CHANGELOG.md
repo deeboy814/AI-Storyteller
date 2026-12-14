@@ -33,6 +33,7 @@
 ### Fixed
 
 - **A restored backup could point automatic backups at a folder from the old computer.** If the backup's folder does not exist here, the app keeps this computer's folder.
+- **The README now says Windows is tested.** The app has been installed and played on a real Windows computer; the README called the Windows scripts untried.
 - **Choices in the story set-up window** (who you are, art style) now line up as cards; the radio button no longer sits on top of the text.
 
 ## 1.9.1
