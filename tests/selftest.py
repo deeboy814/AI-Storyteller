@@ -948,12 +948,121 @@ def test_welcome():
     store.save_config(cfg)
 
 
+def test_layered():
+    """Local-only play: the one switch, and the layered prompt a local narrator gets (in the order the layers are meant to come)."""
+    cfg = store.load_config()
+    saved = json.loads(json.dumps(cfg))
+    cfg["providers"] = cfg["providers"] + [{"id": "local", "type": "ollama", "name": "Pretend Ollama", "base_url": "http://127.0.0.1:9", "api_key": ""}]
+    cfg.update(num_ctx=8192, max_tokens=1500, local_mode=False, memory_pick="ai", summarize_when=60, keep_recent=6)
+    store.save_config(cfg)
+    sid = new_story("Layers", "STORY-PROMPT: a harbour town. {user} is a smuggler.")
+    call("PUT", f"/api/stories/{sid}/models", json={"story": {"provider": "fake", "model": "m"}, "images": {"provider": "openai", "model": "gpt-image-2"}})
+    s = story(sid)
+    s["avatar"] = {"name": "Rook", "gender": "man", "age": "31", "appearance": "Lean, scarred hands, a grey coat. " + "Long description. " * 40,
+                   "personality": "Wry and careful. Hates debts.", "background": "Grew up on the docks."}
+    s["user_notes"] = "USER-NOTE: keep it gritty."
+    s["pinned_facts"] = ["PINNED: the lighthouse is dark."]
+    s["lore"] = {"on": True, "items": [{"id": "a1", "title": "Harbour Law", "keys": [], "text": "ALWAYS-LORE: no blades after dusk.", "always": True, "on": True, "priority": 5},
+                                       {"id": "b2", "title": "The Gull", "keys": ["gull"], "text": "GULL-LORE: a tavern run by Mara.", "always": False, "on": True, "priority": 5}]}
+    s["summary"] = ("SUMMARY OF STORY SO FAR\n\nSetting and status: SO-FAR-HEAD: Rook owes the harbour guild.\n\nEvents in order:\n"
+                    "1. MEM-ONE: Rook stole a ledger from the guild office.\n2. MEM-TWO: Mara promised Rook a room at the Gull.\n3. MEM-THREE: A storm sank the Heron.\n"
+                    "4. MEM-FOUR: Rook lost a dice game to Devin.\n5. MEM-FIVE: The guild posted a bounty.")
+    s["cast"] = [{"name": "Mara", "slug": "mara", "appearance": "", "bio": "", "moods": {},
+                  "events": [{"id": "e1", "when": "Turn 2", "turn": 3, "text": "TIMELINE-MARA: Mara hid Rook from the watch.", "auto": True}]},
+                 {"name": "Devin", "slug": "devin", "appearance": "", "bio": "", "moods": {}, "events": []}]
+    s["state"] = {"affinity": {"Mara": 64}}
+    s["turns"] = [{"role": "user", "text": "OLD-MOVE: I walk to the docks."}, {"role": "assistant", "text": "OLD-REPLY: Mara waves from the Gull."}]
+    store.save_story(s)
+
+    oll = next(p["id"] for p in store.load_config()["providers"] if p["type"] == "ollama")
+    r = call("POST", f"/api/stories/{sid}/local-only", json={"on": True, "model": "llama-test", "pictures": False, "goal": "GOAL-LINE: pay off the guild"})
+    s = story(sid)
+    check("Local only puts the narrator and every helper on the local model", all(s["models"][k] == {"provider": oll, "model": "llama-test"} for k in ("story", "recaps", "small", "replies")), s["models"])
+    check("Local only turns Local-model mode on and remembers the goal", store.load_config()["local_mode"] and s.get("local_goal", "").startswith("GOAL-LINE"), r["config"])
+    check("Local only keeps the story's earlier choices", (s.get("local_before") or {}).get("models", {}).get("story", {}).get("provider") == "fake", s.get("local_before"))
+
+    picks_asked = []
+
+    async def pick_spy(prov, model, system, messages, **kw):
+        if "Not a story turn" in messages[-1]["content"]:
+            picks_asked.append((providers.system_text(system), [dict(m) for m in messages], model))
+            return "2, 5"
+        return HELPER[0]
+    real_complete, providers.complete = providers.complete, pick_spy
+    before = len(ASKED)
+    out = client.post(f"/api/stories/{sid}/turn", json={"text": "NEW-MOVE: I ask Mara about the gull tavern."}).text
+    providers.complete = real_complete
+    if len(ASKED) == before:
+        check("a local-only turn is sent", False, out[-300:])
+        store.save_config(saved)
+        return
+    system, messages, limit = ASKED[before]
+    last = messages[-1]["content"]
+    check("layers 1-3: story prompt, knowledge base and a short character in the system prompt",
+          all(x in system for x in ("STORY-PROMPT", "ALWAYS-LORE", "THE PLAYER'S CHARACTER", "Rook (man, 31)")) and "GULL-LORE" not in system and "Long description. Long description. Long description." not in system, system[-900:])
+    check("the player's notes are not in the system prompt", "USER-NOTE" not in system and "PINNED:" not in system)
+    check("layer 4: the recent turns come before the new message", any("OLD-REPLY" in m["content"] for m in messages[:-1]) and "OLD-REPLY" not in last)
+    order = ["Narrator's turn", "THE PLAYER'S MOVE", "NEW-MOVE", "[Previous History", "SO-FAR-HEAD", "[Recent Events Timeline]", "TIMELINE-MARA", "[Character Relationships]", "Mara: affinity: 64",
+             "[Current Goal]", "GOAL-LINE", "[Long-term Memory", "<system_note>", "USER-NOTE", "PINNED:", "</system_note>", "[Knowledge Base, for this scene", "GULL-LORE"]
+    pos = [last.find(x) for x in order]
+    check("layers 5-10 come in order in the new message", all(p >= 0 for p in pos) and pos == sorted(pos), list(zip(order, pos)))
+    mem = last[last.find("[Long-term Memory"):last.find("<system_note>")]
+    check("the memory pick starts exactly like the reply request (so a local model reuses what it read)",
+          len(picks_asked) == 1 and picks_asked[0][0] == system and picks_asked[0][1][:-1] == messages[:-1] and picks_asked[0][2] == "llama-test", len(picks_asked))
+    check("long-term memory holds what the helper AI picked", "MEM-" in mem and mem.count("\n- ") <= 3, mem)
+    check("the always-on lore is not repeated at the end", "ALWAYS-LORE" not in last)
+    check("the narrator is given a reply length, and room is kept for it", "about 600 words" in last and last.rstrip().endswith("paragraphs.]") and limit >= 600 * 1.4, (last[-200:], limit))
+    call("POST", f"/api/stories/{sid}/local-only", json={"on": True, "model": "llama-test", "pictures": False, "length": "very_long"})
+    check("the Local only window sets the reply length", "about 900 words" in lay_last(sid), story(sid).get("local_length"))
+    check("the request ends by naming the move the reply must answer", last.rstrip().endswith("]") and "NEW-MOVE" in last[last.rfind("[Now write"):], last[-300:])
+    from app import layered as lay
+    probe = {**story(sid), "turns": story(sid)["turns"] + [{"role": "user", "text": "PROBE-MOVE: I knock."}]}
+    pl = lay.build(probe, store.load_config(), turn_notes="POINTS-NOTE: Perception +2.")[1][-1]["content"]
+    check("app notes for the move (points spent, dice) come after the move, marked as not the move",
+          pl.find("PROBE-MOVE") < pl.find("Notes from the app") < pl.find("POINTS-NOTE"), pl[:600])
+    check("the layered request fits the window", main._est_tokens(system) + main.OLLAMA_OVERHEAD + sum(main._est_tokens(m["content"]) + 6 for m in messages) + limit <= 8192)
+
+    c = store.load_config()
+    c["local_layout"] = "classic"
+    store.save_config(c)
+    before = len(ASKED)
+    client.post(f"/api/stories/{sid}/turn", json={"text": "Another move."})
+    check("Classic layout gives the usual prompt", len(ASKED) > before and "USER NOTES" in ASKED[before][0] and "[Previous History" not in ASKED[before][1][-1]["content"])
+    c["local_layout"] = "layered"
+    store.save_config(c)
+
+    pv = call("POST", f"/api/stories/{sid}/local-only/preview", json={"move": "PREVIEW-MOVE"})
+    check("the preview shows the layers without sending anything", "PREVIEW-MOVE" in pv["text"] and "[Previous History" in pv["text"] and pv["tokens"] > 0)
+    av = call("PUT", f"/api/stories/{sid}/player", json={"avatar": {"name": "Rook", "short": "SHORT-ME: a wry dock smuggler."}, "user_notes": ""})
+    call("PUT", f"/api/stories/{sid}/player", json={"avatar": {"name": "Rook"}, "user_notes": ""})
+    check("the Avatar's short version is kept by windows that do not show it", story(sid)["avatar"].get("short", "").startswith("SHORT-ME"), story(sid)["avatar"])
+    check("the short version is what the narrator gets", "SHORT-ME" in layered_system(sid))
+
+    call("POST", f"/api/stories/{sid}/local-only", json={"on": False})
+    s = story(sid)
+    check("switching Local only off puts the earlier choices back", s["models"].get("story", {}).get("provider") == "fake" and not s.get("local_only") and "local_before" not in s, s["models"])
+    check("switching it off puts Local-model mode back as it was", store.load_config()["local_mode"] is False)
+    store.save_config(saved)
+
+
+def lay_last(sid):
+    from app import layered
+    probe = {**story(sid), "turns": story(sid)["turns"] + [{"role": "user", "text": "A move."}]}
+    return layered.build(probe, store.load_config())[1][-1]["content"]
+
+
+def layered_system(sid):
+    from app import layered
+    return layered.build(story(sid), store.load_config())[0][0]["text"]
+
+
 TESTS = [("The code", test_code), ("Page and server match", test_page_calls), ("Saving", test_saving), ("Story turns", test_turns),
          ("Pictures and the picture bin", test_pictures), ("Backups", test_backups), ("World clock", test_clock),
          ("Draw sets", test_draw_sets), ("Story warnings", test_warnings), ("Local models' window", test_local_models),
          ("Claude's reply limit", test_reply_limit),
          ("Time-of-day story events", test_clock_events), ("Keeping the picture maker running", test_picture_maker),
-         ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden), ("Welcome guide", test_welcome)]
+         ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden), ("Welcome guide", test_welcome),
+         ("Local-only play", test_layered)]
 
 
 def run() -> int:

@@ -149,11 +149,12 @@ function renderNarrative(streamText = null, scroll = "bottom") {   // scroll: "b
 }
 // "Writing…" / "Finished" indicator above the input box (the page does not follow the text while it is written)
 let genTimer = null;
-function genStatus(state, words = 0) {
+function genStatus(state, words = 0, label = "") {
   const el = $("genStatus"); clearTimeout(genTimer);
   if (!state) { el.classList.add("hidden"); return; }
   el.classList.remove("hidden"); el.className = "genstatus " + state;
-  el.innerHTML = state === "writing" ? `<span class="spin"></span> Writing… <small>${words} words so far. The page stays where your move starts; scroll whenever you like.</small>`
+  el.innerHTML = state === "writing" && label ? `<span class="spin"></span> ${esc(label)}`
+    : state === "writing" ? `<span class="spin"></span> Writing… <small>${words} words so far. The page stays where your move starts; scroll whenever you like.</small>`
     : `✓ <b>Finished writing</b> <small>${words} words</small> <button id="genJump">Jump to the end</button>`;
   if (state === "done") { $("genJump").onclick = () => { const b = $("narrative"); b.scrollTop = b.scrollHeight; genStatus(null); }; genTimer = setTimeout(() => genStatus(null), 20000); }
 }
@@ -425,6 +426,7 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
         else if (ev.t === "done") story = ev.story;
         else if (ev.t === "error") failed = ev.v;
         else if (ev.t === "note") srvNote = ev.v;
+        else if (ev.t === "status" && ev.v === "remembering" && !acc) genStatus("writing", 0, "Picking memories…");
       }
     }
   } catch (e) { failed = e.message; }
@@ -710,6 +712,8 @@ function showPlayer(tab = "Avatar") {
       <div class="grid2" style="grid-template-columns:1fr 1fr">${field("gender", "Gender")}${field("age", "Age")}</div>
       ${field("appearance", "Appearance", 3)}${field("personality", "Personality", 3)}${field("background", "Background", 3)}
       ${field("abilities", "Abilities / stats / starting inventory", 3)}
+      <div><label>Short version for local models <small class="hint">(about 200 characters; <span id="avShortN">${(av.short || "").length}</span>/300)</small></label><textarea class="short" id="av_short" rows="2" maxlength="300" placeholder="Leave empty and it is made from the boxes above: name, gender, age and the first sentence of the look, personality and background.">${esc(av.short || "")}</textarea>
+      <p class="hint">An Ollama narrator with the layered prompt (💻 Local only) gets this instead of the whole sheet, to save room in its window.</p></div>
     </div>
     <div id="tabNotes" class="hidden">
       <label>User notes: standing instructions for the narrator</label>
@@ -763,11 +767,12 @@ function showPlayer(tab = "Avatar") {
     $("avBuild").disabled = false;
   };
   $("avGen").onclick = () => genAvatar(true);
+  $("av_short").oninput = () => { $("avShortN").textContent = $("av_short").value.length; };
   $("avRemove").onclick = async () => { story = await api(`/stories/${story.id}/avatar-image`, { method: "DELETE" }); refresh(); };
   $("mClose").onclick = closeModal;
   $("mSave").onclick = async () => {
     const avatar = {};
-    for (const k of ["name", "gender", "age", "appearance", "personality", "background", "abilities"]) avatar[k] = $("av_" + k).value;
+    for (const k of ["name", "gender", "age", "appearance", "personality", "background", "abilities", "short"]) avatar[k] = $("av_" + k).value;
     story = await api(`/stories/${story.id}/player`, { method: "PUT", body: { avatar, user_notes: $("uNotes").value, style: null } });      // (the narration style is saved in 📝 Story → Narration)
     closeModal(); renderAll();
   };
@@ -881,6 +886,7 @@ async function showSettings(tab = "AI", opts = {}) {
       <div class="actions" style="justify-content:flex-start;margin-top:6px"><button id="rtRefresh">↻ Refresh</button><button id="rtFree" title="Unloads local text models and stops (or frees) ComfyUI right now">Free memory now</button></div>
       <h3>Text models (Ollama)</h3>
       <label class="chk top"><input type="checkbox" id="sLocal" ${config.local_mode ? "checked" : ""}><span><b>Local-model mode (steadier writing)</b><span class="hint">One switch for the app's own writing helpers, which cost no AI calls. With any model, online or local: removes the unfinished last sentence of a reply cut off by the length limit, closes unclosed italics, bold and picture tags, and tells the narrator which phrases it keeps repeating and when replies drift from the story's usual length. With Ollama models only (an online model gains nothing from them): keeps the prompt inside the model's window (dropping the oldest history if needed, and folding history into the summary sooner), forces clean JSON from the helper jobs, uses steadier sampling, runs helper jobs one at a time after the reply is written, fills the right-now card and scene-picture prompts without the AI (mood read from the words around a name when there is no portrait tag), and logs key events once every third reply. Turn it off to go back to normal.</span></span></label>
+      <div class="grid2">${field("Prompt for local models", `<select id="sLayout"><option value="layered" ${(config.local_layout || "layered") !== "classic" ? "selected" : ""}>Layered (recommended for small windows)</option><option value="classic" ${config.local_layout === "classic" ? "selected" : ""}>Classic (the same as online models)</option></select>`, "With Local-model mode on (or 💻 Local only in a story), an Ollama narrator gets a compact layered prompt: the story prompt and rules, the knowledge base, a short version of your character, the recent turns, then your move with the story's recent events, relationships, goal, three long-term memories, your notes and the knowledge base again at the end, where small models pay most attention.")}${field("Long-term memories", `<select id="sMemPick"><option value="ai" ${(config.memory_pick || "ai") === "ai" ? "selected" : ""}>Picked by the helper AI</option><option value="words" ${config.memory_pick === "words" ? "selected" : ""}>Matched by words (no AI call)</option></select>`, "Layered prompt: which three older events the narrator is reminded of each move. The narrator's model reads a shortlist and picks (one short question before each reply, reusing what it has already read); matching words is instant.")}<div></div></div>
       <label class="chk top"><input type="checkbox" id="sRtText" ${config.rt_text ? "checked" : ""}><span><b>Manage local text models automatically</b><span class="hint">When you open a story (or change its AI), its local model is loaded and ready, and local models no story is using are unloaded to free video memory. Turn off to leave Ollama alone.</span></span></label>
       <div class="grid2">${field("Unload an idle model after", `<input id="sKeep" value="${esc(config.keep_alive || "30m")}">`, "e.g. 10m, 30m, 2h. Ollama frees the model itself after this much time without a turn; it reloads automatically at your next turn.")}<div></div><div></div></div>
     </div>
@@ -1073,7 +1079,7 @@ async function showSettings(tab = "AI", opts = {}) {
     config.sidebar_default_mode = $("sbDefault").value;
     const styleDir = styleBox ? styleBox.get() : null, styleChanged = !!styleBox && styleDir !== (config.default_art_direction || "");
     if (styleBox && (styleChanged || styleDir)) config.default_art_direction = styleDir;   // new stories start with it
-    config.local_mode = $("sLocal").checked; config.rt_text = $("sRtText").checked;
+    config.local_mode = $("sLocal").checked; config.rt_text = $("sRtText").checked; config.local_layout = $("sLayout").value; config.memory_pick = $("sMemPick").value;
     config.avatar_library = $("sAvLib").checked;
     config.lan_access = $("sLan").checked; if (isThisComputer()) config.lan_restart = $("sLanRestart").checked; config.update_check = $("sUpd").checked;
     config.keep_warm = $("sWarm").checked; config.keep_warm_hours = +$("sWarmH").value || 2;
@@ -1142,6 +1148,7 @@ function syncImageSelect() { // shows this story's picture maker (or the default
 }
 function syncModelSelect() { // the header menu shows this story's narrator model
   syncImageSelect();
+  if (typeof syncLocalOnly === "function") syncLocalOnly();
   const c = story && story.models && story.models.story, sel = $("modelSelect");
   if (!c) return;
   const v = `${c.provider}|${c.model}`;

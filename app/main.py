@@ -28,7 +28,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import appstatus, backup, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, rules, importer, localrt, picturebin, portrait_import, prompting, providers, savepoints, scrub, store, tracker, usage
+from . import appstatus, backup, layered, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, rules, importer, localrt, picturebin, portrait_import, prompting, providers, savepoints, scrub, store, tracker, usage
 
 ROOT = Path(__file__).resolve().parent.parent
 # ---------------- keep-warm: refresh Claude's prompt cache while you're away ----------------
@@ -390,6 +390,44 @@ def _local_on(cfg: dict, prov: dict | None) -> bool:
     return bool(cfg.get("local_mode")) and (prov or {}).get("type") == "ollama"
 
 
+def _layered_on(cfg: dict, prov: dict | None, story: dict | None = None) -> bool:
+    """An Ollama narrator in local mode (or in a Local-only story) gets the layered prompt (layered.py), unless Settings → Local models says Classic."""
+    return ((prov or {}).get("type") == "ollama" and (bool(cfg.get("local_mode")) or bool((story or {}).get("local_only")))
+            and cfg.get("local_layout", "layered") != "classic")
+
+
+async def _layered_request(story: dict, cfg: dict, prov: dict, model: str, notes: str) -> tuple[list[dict], list[dict]]:
+    """The layered narrator request (layered.py), with its three long-term memories. With "picked by the AI", the narrator's own model picks them
+    from a shortlist in a request that starts exactly like the narrator's (same system prompt and turns, only the last message differs), so Ollama
+    reuses that part for the reply instead of reading the whole story prompt twice. When it is off, slow or gives nothing usable, the best word
+    matches are used. Never stops a turn."""
+    c = layered.caps(cfg)
+    _, shown = layered.previous_history(story, c)
+    pool = layered.memory_pool(story, shown)
+    build = lambda picks: layered.build(story, cfg, turn_notes=notes, picks=picks, pool=pool, steady=_steady_on(cfg))
+    picks = layered.keyword_picks(story, pool) if len(pool) > layered.PICKS else list(range(len(pool)))
+    system, messages = build(picks)
+    if len(pool) <= layered.PICKS or cfg.get("memory_pick", "ai") != "ai":
+        return system, messages
+    ids = layered.shortlist(story, pool)
+    try:
+        probe = [dict(m) for m in messages]
+        if _fit_ollama(prov, system, probe, cfg, story, layered.reply_tokens(story))["error"]:
+            return system, messages
+        usage.set_ctx(story.get("id"), "memory pick")
+        ask = probe[:-1] + [{"role": "user", "content": layered.pick_followup(story, pool, ids)}]
+        out = await asyncio.wait_for(providers.complete(prov, model, system, ask, temperature=0.1, max_tokens=40, num_ctx=cfg["num_ctx"],
+                                                        **{**_extras(cfg), "thinking": False, "narrator": True}), 60)
+        got = layered.read_picks(out, ids)
+        if got:
+            return build(got)
+    except Exception:
+        pass
+    finally:
+        usage.set_ctx(story.get("id"), "story narration")
+    return system, messages
+
+
 def _steady_on(cfg: dict) -> bool:
     """The code-side writing fixes (cut-off trim, format repair, variety and length notes) work with any provider, so the one switch turns them on everywhere."""
     return bool(cfg.get("local_mode"))
@@ -413,7 +451,7 @@ def _reply_reserve(story: dict | None, window: int, max_reply: int) -> int:
     return max(min(max_reply, 1500), min(want, max_reply, window // 3))
 
 
-def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict | None = None) -> dict:
+def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict | None = None, want_reply: int = 0) -> dict:
     """Makes a narrator request fit an Ollama model's window, whether or not local mode is on. Ollama never reports an overfull request: it silently
     cuts it (for some models the whole story prompt, which the app puts in the oldest message), and a reply that fills the window makes it forget the
     start while still writing. So the oldest history is left out here (in place), room is kept for the reply, and the reply is limited to that room.
@@ -423,7 +461,11 @@ def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict
     if (prov or {}).get("type") != "ollama":
         return out
     window = int(cfg.get("num_ctx", 8192))
+    max_reply = max(max_reply, min(want_reply, window // 2))            # a reply-length target (layered prompt) may need more than Longest reply
+    out["max_tokens"] = max_reply
     reserve, floor = _reply_reserve(story, window, max_reply), min(max_reply, MIN_REPLY)
+    if want_reply:
+        reserve = max(reserve, min(want_reply, window // 2))           # keep room for a reply of the target length, leaving out older turns first
     fixed = _est_tokens(providers.system_text(system)) + OLLAMA_OVERHEAD
     size = lambda: fixed + sum(_est_tokens(m["content"]) + 6 for m in messages)
     count = len(messages)
@@ -554,7 +596,7 @@ class ImportIn(BaseModel):
     keep_save: bool = True              # keep a copy of the finished import (savepoints.py), to fork new stories from it later without any AI work
 
 
-AVATAR_FIELDS = ("name", "gender", "age", "appearance", "personality", "background", "abilities")
+AVATAR_FIELDS = ("name", "gender", "age", "appearance", "personality", "background", "abilities", "short")   # short: the ~200-character version local models get
 IMAGE_TYPES = {"image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif"}
 MAX_IMAGE = 8 * 1024 * 1024
 
@@ -693,9 +735,10 @@ def _clean_roll(r: dict | None) -> dict | None:
     return out
 
 
-def _hidden_notes(story: dict, beats_note: str, pend_pts: list, roll: dict | None) -> str:
-    """Everything the app adds invisibly to the player's move: due story beats, triggered lore, points the player spent, the dice outcome."""
-    return "\n\n".join(x for x in (beats_note, lore.note(story), statsheet.note(story), tracker.spent_note(story, pend_pts), rules.roll_note(roll) if roll else "") if x)
+def _hidden_notes(story: dict, beats_note: str, pend_pts: list, roll: dict | None, with_lore: bool = True) -> str:
+    """Everything the app adds invisibly to the player's move: due story beats, triggered lore, points the player spent, the dice outcome.
+    (The layered prompt has its own knowledge-base layers, so it leaves the lore out here.)"""
+    return "\n\n".join(x for x in (beats_note, lore.note(story) if with_lore else "", statsheet.note(story), tracker.spent_note(story, pend_pts), rules.roll_note(roll) if roll else "") if x)
 
 
 def _notification_events(s: dict, idx: int) -> bool:
@@ -1026,6 +1069,76 @@ def put_story_models(sid: str, body: ModelsIn):
     return s["models"]
 
 
+# ---------------- Local-only play: every AI job of a story on this computer, with the layered prompt ----------------
+class LocalOnlyIn(BaseModel):
+    on: bool
+    model: str = ""                 # the Ollama model for the narrator and the helpers ("" = keep the story's narrator if it is local, else the first one)
+    pictures: bool = True           # also draw with the local picture maker (ComfyUI), when one is set up
+    goal: str | None = None         # the player's own [Current Goal] line (None = leave unchanged)
+    num_ctx: int | None = None      # Context size (app-wide), when the window changes it
+    memory_pick: str | None = None  # "ai" | "words"
+    length: str | None = None       # reply length for the layered prompt: "" (the story's narration style, else long) | medium | long | very_long
+
+
+LOCAL_ROLES = ("story", "recaps", "small", "replies")
+
+
+@app.post("/api/stories/{sid}/local-only")
+def set_local_only(sid: str, body: LocalOnlyIn):
+    """One switch: on moves the narrator and every helper job of this story to one Ollama model (one model, so nothing swaps in and out of video
+    memory), pictures to ComfyUI when wanted, and turns Local-model mode on; the choices before are kept and put back when it is switched off."""
+    s, cfg = _story(sid), store.load_config()
+    if body.goal is not None:
+        s["local_goal"] = " ".join(body.goal.split())[:300]
+    if body.length is not None:
+        s["local_length"] = body.length if body.length in layered.LENGTHS else ""
+    if body.memory_pick in ("ai", "words"):
+        cfg["memory_pick"] = body.memory_pick
+    if body.num_ctx:
+        cfg["num_ctx"] = max(2048, min(int(body.num_ctx), 262144))
+    if body.on:
+        oll = next((p for p in cfg["providers"] if p["type"] == "ollama"), None)
+        if not oll:
+            raise HTTPException(400, "No Ollama service is set up. Install Ollama (ollama.com), then pull a model.")
+        cur = (s.get("models") or {}).get("story") or {}
+        model = body.model.strip() or (cur.get("model") if cur.get("provider") == oll["id"] else "")
+        if not model:
+            raise HTTPException(400, "Choose the local model to play with.")
+        if not s.get("local_only"):
+            s["local_before"] = {"models": dict(s.get("models") or {}), "local_mode": bool(cfg.get("local_mode"))}
+        models = dict(s.get("models") or {})
+        for r in LOCAL_ROLES:
+            models[r] = {"provider": oll["id"], "model": model}
+        if body.pictures:
+            comfy = next((p for p in cfg.get("image_providers", []) if p["type"] == "comfyui"), None)
+            if comfy and comfy.get("model"):
+                models["images"] = {"provider": comfy["id"], "model": comfy["model"]}
+        s["models"], s["local_only"] = models, True
+        cfg["local_mode"] = True
+        cfg["active"] = {"provider": oll["id"], "model": model}
+    elif s.get("local_only"):
+        before = s.pop("local_before", None) or {}
+        s["local_only"] = False
+        if before.get("models") is not None:
+            s["models"] = before["models"]
+        cfg["local_mode"] = bool(before.get("local_mode", cfg.get("local_mode")))
+    store.save_config(cfg)
+    store.save_story(s)
+    return {"story": s, "config": {k: cfg.get(k) for k in ("local_mode", "num_ctx", "memory_pick", "local_layout", "active")}}
+
+
+class LocalPreviewIn(BaseModel):
+    move: str = ""
+
+
+@app.post("/api/stories/{sid}/local-only/preview")
+def local_only_preview(sid: str, body: LocalPreviewIn):
+    """What the narrator would read for the next move with the layered prompt (long-term memories matched by words here; nothing is sent)."""
+    s, cfg = _story(sid), store.load_config()
+    text = layered.preview(s, cfg, body.move.strip())
+    return {"text": text, "tokens": _est_tokens(text), "window": int(cfg.get("num_ctx", 8192))}
+
+
 # ---------------- stories ----------------
 @app.get("/api/stories")
 def stories():
@@ -1216,7 +1329,12 @@ def style_presets():
 def update_player(sid: str, body: PlayerIn):
     """Save the player's Avatar sheet and User Notes. Both are sent to the model every turn."""
     s = _story(sid)
+    old_short = (s.get("avatar") or {}).get("short", "")
     s["avatar"] = {k: body.avatar.get(k, "").strip() for k in AVATAR_FIELDS if body.avatar.get(k, "").strip()}
+    if "short" not in body.avatar and old_short:          # a window that does not show the short version keeps it
+        s["avatar"]["short"] = old_short
+    if s["avatar"].get("short"):
+        s["avatar"]["short"] = s["avatar"]["short"][:layered.AVATAR_SHORT_MAX]
     s["user_notes"] = body.user_notes.strip()
     if body.style is not None:
         s["style"] = prompting.clean_style(body.style)
@@ -7587,15 +7705,22 @@ async def turn(sid: str, body: TurnIn):
             day_locked, day_snap = bool(beats.active_locks(story)), beats.snapshot_day(story)
             beats_note = "\n\n".join(x for x in (beats_note, beats.lock_note(story)) if x)
             _beats_persist(sid, story)
-            built = prompting.build(story, beats_note=_hidden_notes(story, beats_note, pend_pts, roll), local=_steady_on(cfg))
-            usage.set_ctx(sid, "story narration", why=_cache_why(sid, built, cfg))
-            system, messages = built.request()
-            if cmd_note and messages and messages[-1]["role"] == "user":
-                messages[-1]["content"] += "\n\n" + cmd_note
-            if body.note.strip() and messages and messages[-1]["role"] == "user":
-                messages[-1]["content"] += ("\n\n(OOC: This is a rewrite of your previous reply to the message above, which the player discarded. "
-                                           "Write the reply again with these changes: " + body.note.strip()[:1500] + ")")
-            fit = _fit_ollama(prov, system, messages, cfg, story)
+            rewrite = ("(OOC: This is a rewrite of your previous reply to the message above, which the player discarded. "
+                       "Write the reply again with these changes: " + body.note.strip()[:1500] + ")") if body.note.strip() else ""
+            if _layered_on(cfg, prov, story):          # a local model: the layered prompt (layered.py), with long-term memories picked for this move
+                yield _sse({"t": "status", "v": "remembering"})
+                notes = "\n\n".join(x for x in (_hidden_notes(story, beats_note, pend_pts, roll, with_lore=False), cmd_note, rewrite.replace("the message above", "the player's move below")) if x)
+                system, messages = await _layered_request(story, cfg, prov, model, notes)
+                usage.set_ctx(sid, "story narration")
+            else:
+                built = prompting.build(story, beats_note=_hidden_notes(story, beats_note, pend_pts, roll), local=_steady_on(cfg))
+                usage.set_ctx(sid, "story narration", why=_cache_why(sid, built, cfg))
+                system, messages = built.request()
+                if cmd_note and messages and messages[-1]["role"] == "user":
+                    messages[-1]["content"] += "\n\n" + cmd_note
+                if rewrite and messages and messages[-1]["role"] == "user":
+                    messages[-1]["content"] += "\n\n" + rewrite
+            fit = _fit_ollama(prov, system, messages, cfg, story, layered.reply_tokens(story) if _layered_on(cfg, prov, story) else 0)
             if fit["error"]:
                 yield _sse({"t": "error", "v": fit["error"]})
                 return
