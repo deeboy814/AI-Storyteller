@@ -28,6 +28,7 @@ from starlette.background import BackgroundTask
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import video_templates
 from . import appstatus, backup, layered, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, rules, importer, localrt, picturebin, portrait_import, prompting, providers, savepoints, scrub, store, tracker, usage
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -4950,6 +4951,9 @@ class AnimateIn(BaseModel):
     motion: str = ""
     story: str = ""
     adult: bool | None = None      # None = decided from the picture's saved prompt and the motion words
+    lora_strengths: dict[str, float] | None = None      # the LoRA sliders (positions and finishes): a dict = use and remember it, None = use what is remembered
+    prompt: str | None = None      # the full video prompt the player typed: text = use it and keep it as this picture's default, "" = forget the saved one, None = use the saved one if there is one
+    style: str = ""                # "new" (ready-made / full prompts with the img2vid workflow), "older" (the 1.8.1 short prompt and workflow), "" = the setting (video_prompt_style)
 
 
 def _video_provider(cfg: dict) -> dict:
@@ -5014,7 +5018,8 @@ _ACT_MOODS = {"riding cowgirl", "riding reverse cowgirl", "missionary", "doggy-s
 def _pic_mood(clean: str) -> str:
     """The picture type from its file name: .../swallow-1794647056631.png -> "swallow"."""
     stem = Path(clean).stem
-    return re.sub(r"\s*\d+$", "", re.sub(r"-\d{9,}$", "", stem).replace("-", " ").strip().lower())
+    mood = re.sub(r"\s*\d+$", "", re.sub(r"-\d{9,}$", "", stem).replace("-", " ").strip().lower())
+    return "doggy-style" if mood == "doggy style" else mood      # the one type with a hyphen in its own name
 
 
 def _motion_scale(cfg_prov: dict, mood: str, choice: str) -> float:
@@ -5103,9 +5108,75 @@ async def _video_stock(prov: dict) -> tuple[str, str]:
     return json.dumps(wf), kind
 
 
+def _video_subject(s: dict | None, clean_url: str, limit: int = 200) -> str:
+    """"Name: looks" of the character a picture shows (empty for a scene or place picture)."""
+    for ch in (s or {}).get("cast", []):
+        meta = (ch.get("pic_meta") or {})
+        urls = [*(ch.get("moods") or {}).values(), *[u for lst in (ch.get("alts") or {}).values() for u in lst], *meta.keys()]
+        if clean_url in [u.split("?")[0] for u in urls]:
+            return f"{ch['name']}: " + _short(_full_appearance(s, ch), limit)
+    return ""
+
+
+SCRIPT_SYSTEM = (
+    "You write the text prompt for an image-to-video model (MiniMax H3). You are given the first frame as a picture, who is in it, what should happen, how long the clip is, "
+    "and an EXAMPLE of a finished prompt. Write a new prompt for THIS picture in exactly the same structure and with the same level of detail as the example: the same "
+    "opening lines, then Subject Definitions (one entry per person, with the she/her or he/his line), Summary, Retention Analysis, Detailed Description, "
+    "Overall Soundscape, then the numbered shots separated by HARD CUT TO, each with its time range, camera, the hand and limb notes in the same bracket style, the timed "
+    "moments, the Sound line and the closing 'No character speaks aloud. Subject 1 — NONE.' lines. The shot times must add up to exactly the clip length you are given. "
+    "The example is only a guide to layout and detail: its people, room, act and wording do NOT carry over. Describe only what THIS picture really shows (every person, "
+    "object, colour and detail that must stay unchanged goes into Retention Analysis) and animate what you are asked to animate, in the picture's own art style. "
+    "Everyone shown is an adult. If anyone in the picture looks younger than 18, reply with exactly the word CANNOT. "
+    "Reply with the finished prompt only: no commentary and no code fence.")
+
+
+def _still_for_vision(still: bytes) -> str | None:
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(still)).convert("RGB")
+        im.thumbnail((1024, 1024))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=88)
+        return base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return None
+
+
+async def _write_video_script(plan: dict) -> tuple[str | None, str]:
+    """For a workflow whose prompt box holds a long structured script (img2vid): an AI looks at the picture and writes a new script in that layout. The AI is the one chosen
+    under Picture makers → Video generation, else the story's narrator. Returns (script, "") or (None, why not): then the simple prompt is used instead."""
+    sc = plan.get("script")
+    if not sc:
+        return None, ""
+    s, cfg = plan.get("story"), store.load_config()
+    b64 = _still_for_vision(plan["still"])
+    if not b64:
+        return None, "the picture could not be read"
+    ask = (f"EXAMPLE (layout and level of detail only):\n<<<\n{sc['example']}\n>>>\n\nNow write the prompt for the attached picture.\n"
+           f"Clip length: {sc['seconds']:g} seconds.\n" + (f"Art style of the picture: {plan['direction']}.\n" if plan.get("direction") else "")
+           + (f"Who is in it (from the story): {plan['subject']}\n" if plan.get("subject") else "") + f"What should happen: {plan['motion'].strip().rstrip('.')}.\n")
+    try:
+        spec = str(plan["prov"].get("video_script_model") or "")
+        if "|" in spec and any(q["id"] == spec.split("|", 1)[0] for q in cfg["providers"]):
+            usage.set_ctx((s or {}).get("id"), "video script")
+            prov, model = _pick(cfg, *spec.split("|", 1))
+        else:
+            prov, model = _role(cfg, s, "story", "video script")
+        out = await providers.complete(prov, model, SCRIPT_SYSTEM, [{"role": "user", "content": ask, "pics": [("image/jpeg", b64)]}],
+                                       temperature=0.7, max_tokens=5000, num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
+    except Exception as e:
+        logging.getLogger("uvicorn.error").warning("Video script not written (%s); the simple prompt is used.", str(e)[:200])
+        return None, "the AI could not be reached"
+    out = re.sub(r"^```\w*\s*|\s*```$", "", (out or "").strip()).strip()
+    if "CANNOT" in out[:20] or len(out) < 800 or not re.search(r"Shot\s*1", out):
+        logging.getLogger("uvicorn.error").warning("Video script not usable (%d characters: %r); the simple prompt is used.", len(out), out[:160])
+        return None, f"{model} declined to write it"
+    return out, ""
+
+
 async def _video_prompt(s: dict | None, cfg: dict, prov: dict, clean_url: str, motion: str, adult: bool, kind: str) -> tuple[str, str]:
     """(prompt, negative) for a clip, built like the picture prompts: the story's art direction, who or what is in the picture, then the motion; for an adult clip the adult wording is added and words that forbid nudity leave the negative prompt."""
-    art = (await _art_with_setting(s, cfg)) if s else {}
+    art = dict((s or {}).get("art") or {})      # only what the story already has: making a video never calls a text AI
     direction = images.plain(art.get("direction") or "").strip().rstrip(".")
     subject = ""
     for ch in (s or {}).get("cast", []):
@@ -5198,7 +5269,163 @@ def _picture_is_adult(s: dict, cfg: dict, clean_url: str) -> bool:
     return _is_explicit(text, cfg)
 
 
-async def _animate_plan(body: AnimateIn) -> dict:
+def _pictured_character(s: dict | None, clean_url: str) -> dict | None:
+    """The character a picture shows (None for a scene or place picture)."""
+    for ch in (s or {}).get("cast", []):
+        urls = [*(ch.get("moods") or {}).values(), *[u for lst in (ch.get("alts") or {}).values() for u in lst], *(ch.get("pic_meta") or {}).keys(),
+                *[u for f in ("outfit_pics", "place_pics") for pics in (ch.get(f) or {}).values() for u in pics.values()], *[x.get("url") for x in ch.get("extras") or []]]
+        if clean_url in [str(u).split("?")[0] for u in urls]:
+            return ch
+    return None
+
+
+def _template_prompt(s: dict | None, ch: dict | None, mood: str) -> tuple[str, str]:
+    """(prompt, "") from the ready-made template for this picture type, with Subject 1 filled in from the pictured character's card. ("", why not) when a
+    template exists but cannot be used; ("", "") when the type has none."""
+    template = video_templates.load(mood)
+    if not template:
+        return "", ""
+    if not ch:
+        return "", "no character is linked to this picture"
+    if _char_sex(ch) != "female":
+        return "", f"the ready-made prompt is for a woman, and {ch['name']}'s card doesn't read as one"
+    age = video_templates.adult_age(ch)
+    if not age:
+        return "", f"{ch['name']}'s description doesn't state an adult age (for example “Woman, 22, …”)"
+    sp = _species_entry(s, ch.get("species"))
+    looks = " ".join(x.strip().rstrip(".") + "." for x in (str(ch.get("face") or ""), _body_look(str(ch.get("appearance") or ""))) if x.strip())
+    if sp and (sp.get("description") or "").strip() and not _is_human(ch.get("species")):
+        looks += f" Species traits ({sp.get('name', ch.get('species'))}): {sp['description'].strip().rstrip('.')}."
+    style = images.plain(((s or {}).get("art") or {}).get("direction") or "")
+    return video_templates.fill(template, video_templates.subject_line(age, looks, style)), ""
+
+
+def _long_prompt_workflow(prov: dict) -> bool:
+    """Is the video workflow the img2vid kind, with its own prompt box?"""
+    try:
+        return bool(images.h3_boxes(json.loads(prov.get("video_workflow") or "{}")).get("prompt"))
+    except ValueError:
+        return False
+
+
+VIDEO_PROMPTS = store.DATA / "video_prompts.json"       # picture url -> the full video prompt the player wrote for it (used every time that picture is animated)
+
+
+def _video_prompts() -> dict:
+    try:
+        d = json.loads(VIDEO_PROMPTS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in d.items() if isinstance(v, str) and v.strip() and (_pic_path(k)[0] or Path("/nonexistent")).exists()} if isinstance(d, dict) else {}
+
+
+def _set_video_prompt(clean: str, text: str) -> None:
+    d = _video_prompts()
+    text = (text or "").strip()
+    if text:
+        d[clean] = text[:20000]
+    else:
+        d.pop(clean, None)
+    store._write(VIDEO_PROMPTS, d)
+
+
+VIDEO_LORAS = store.DATA / "video_lora_strengths.json"      # the slider settings: LoRA file name -> strength, only where it differs from the img2vid workflow's own
+
+
+def _video_lora_values() -> dict:
+    try:
+        d = json.loads(VIDEO_LORAS.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: float(v) for k, v in d.items() if isinstance(v, (int, float))} if isinstance(d, dict) else {}
+
+
+def _video_style(prov: dict, chosen: str = "") -> str:
+    """"new" or "older": the choice in the Animate window, else the setting (🖼 Art → Picture makers → Adult (NSFW) videos → Video prompt style). Default: new."""
+    style = (chosen or prov.get("video_prompt_style") or "new").strip().lower()
+    return "older" if style == "older" else "new"
+
+
+async def _slider_loras(prov: dict, mood: str) -> tuple[list[tuple[str, float]], str]:
+    """([(LoRA, the workflow's own strength)] for each of the img2vid workflow's LoRAs that is installed, why there are none).
+    Only picture types with a ready-made prompt (positions and finishes) use that workflow. An empty list means: use the older workflow.
+    The turbo (speed) LoRA alone doesn't count: at least one of the others has to be installed."""
+    if not video_templates.load(mood):
+        return [], ""
+    try:
+        wf = json.loads(prov.get("video_workflow") or "{}")
+    except ValueError:
+        return [], ""
+    if not images.h3_boxes(wf).get("prompt"):
+        return [], ""
+    own = images.power_loras(wf)
+    base = (prov.get("base_url") or "http://127.0.0.1:8188").rstrip("/")
+    have = await _comfy_lists(base)
+    if not have["up"] and store.load_config().get("rt_comfy") and await localrt.comfy_start(store.load_config()):      # the app runs ComfyUI itself: start it to look
+        have = await _comfy_lists(base)
+    if not have["up"]:
+        return [], "ComfyUI isn't answering, so its LoRAs couldn't be checked"
+    found = [(n, v) for n, v in own if images.installed_lora(n, have["loras"])]
+    if not any(not re.search(r"turbo", n, re.IGNORECASE) for n, _ in found):
+        return [], "the img2vid workflow's LoRAs aren't installed in ComfyUI"
+    return found, ""
+
+
+def _save_video_loras(values: dict, defaults: list[tuple[str, float]]) -> None:
+    d = _video_lora_values()
+    for name, own in defaults:
+        if name in values:
+            v = round(max(-5.0, min(5.0, values[name])), 2)
+            if abs(v - own) < 0.001:
+                d.pop(name, None)      # back at the workflow's own: a newly imported workflow decides again
+            else:
+                d[name] = v
+    store._write(VIDEO_LORAS, d)
+
+
+@app.get("/api/videos/prompt")
+def video_prompt_get(url: str):
+    """The full video prompt saved for this picture (empty when there is none)."""
+    _, clean = _pic_path(url)
+    try:
+        style = _video_style(_video_provider(store.load_config()))
+    except HTTPException:
+        style = "new"
+    return {"prompt": _video_prompts().get(clean, ""), "style": style}
+
+
+@app.get("/api/videos/loras")
+async def video_loras_get(url: str):
+    """The LoRA sliders for this picture: positions and finishes only, and only the LoRAs ComfyUI has. Asked after the Animate window is open, as it may have to start ComfyUI."""
+    _, clean = _pic_path(url)
+    prov = _video_provider(store.load_config())
+    if (prov.get("video_nsfw_workflow") or "").strip():
+        prov = {**prov, "video_workflow": prov["video_nsfw_workflow"].strip()}
+    found, why = await _slider_loras(prov, _pic_mood(clean))
+    saved = _video_lora_values()
+    return {"loras": [{"name": n, "default": own, "value": saved.get(n, own)} for n, own in found], "why": why}
+
+
+class ScriptDraftIn(BaseModel):
+    url: str
+    story: str = ""
+    motion: str = ""
+    adult: bool | None = None
+
+
+@app.post("/api/videos/script-draft")
+async def video_script_draft(body: ScriptDraftIn):
+    """For the Animate window: an AI looks at the picture and writes a full video prompt in the layout of the video workflow's own prompt, to edit and keep. Nothing is saved here."""
+    plan = await _animate_plan(AnimateIn(url=body.url, story=body.story, motion=body.motion, adult=body.adult, style="new"), use_saved=False, draft=True)
+    if not plan.get("script"):
+        raise HTTPException(400, "The ✨ draft only works for adult position and finish pictures, with the img2vid workflow under Picture makers → Video generation and its LoRAs installed in ComfyUI. This clip uses the older workflow, so type the prompt yourself.")
+    text, why = await _write_video_script(plan)
+    if not text:
+        raise HTTPException(502, f"No script was written ({why}). You can pick another AI for this under 🖼 Art → Picture makers → Video generation → AI that writes the video script.")
+    return {"prompt": text}
+
+
+async def _animate_plan(body: AnimateIn, use_saved: bool = True, draft: bool = False) -> dict:
     """Everything one clip needs (workflow, prompt, size, motion strength), worked out from the picture and its story. Shared by 🎬 Animate, Animate all and auto-animate."""
     f, clean = _pic_path(body.url)
     if not f or not f.exists():
@@ -5207,28 +5434,86 @@ async def _animate_plan(body: AnimateIn) -> dict:
     prov = _video_provider(cfg)
     still = f.read_bytes()
     motion = body.motion.strip() or _PLAIN_MOTION
+    base = prov
     adult = _adult_video(cfg, prov, body, clean, motion)
     prov = adult[0]
     mood = _pic_mood(clean)
-    if adult[1] and not body.motion.strip():
-        motion = _ADULT_MOTION_BY_MOOD.get(mood) or (_ADULT_MOTION if mood in _ACT_MOODS or mood not in _CLOSE_MOODS and not _EXPR_RE.match(mood) else _PLAIN_MOTION)
     try:
         story = _story(body.story) if body.story else None
     except HTTPException:
         story = None
+    ch = _pictured_character(story, clean)
+    older = _video_style(prov, body.style) == "older"      # the player chose the older (1.8.1) prompts: no ready-made or full prompts, no img2vid workflow
+    own = ""         # a full prompt of the player's: typed now (kept as this picture's default) or saved earlier
+    if use_saved and not older:
+        own = (body.prompt if body.prompt is not None else _video_prompts().get(clean, "")).strip()
+    if ch and video_templates.is_minor(ch) and (adult[1] or _is_explicit(f"{body.motion} {own}", cfg)):
+        raise HTTPException(400, f"No adult video: {ch['name']}'s description says they are under 18.")
+    if use_saved and body.prompt is not None and not older:
+        _set_video_prompt(clean, body.prompt)
+    # The img2vid workflow is only for adult positions and finishes, and only when ComfyUI has its LoRAs. Everything else uses the older workflow, as in 1.8.1.
+    template, why_not = "", ""
+    sliders: list[tuple[str, float]] = []
+    if older:
+        if _long_prompt_workflow(prov):
+            prov = {**prov, "video_workflow": "" if _long_prompt_workflow(base) else base.get("video_workflow", "")}
+    elif adult[1] and _long_prompt_workflow(prov):
+        sliders, no_loras = await _slider_loras(prov, mood)
+        if sliders and not own:
+            template, why_not = _template_prompt(story, ch, mood)
+        why_not = why_not or no_loras
+        if not (sliders and (own or template or draft)):
+            sliders = []
+            prov = {**prov, "video_workflow": "" if _long_prompt_workflow(base) else base.get("video_workflow", "")}
+    elif adult[1] and not own:
+        why_not = _template_prompt(story, ch, mood)[1]
+    if adult[1] and not body.motion.strip():
+        motion = _ADULT_MOTION_BY_MOOD.get(mood) or (_ADULT_MOTION if mood in _ACT_MOODS or mood not in _CLOSE_MOODS and not _EXPR_RE.match(mood) else _PLAIN_MOTION)
     if not (prov.get("video_workflow") or "").strip():
         wf_text, kind = await _video_stock(prov)
         prov = {**prov, "video_workflow": wf_text}
     kind = _video_kind_of(prov)
     prompt, negative = await _video_prompt(story, cfg, prov, clean, motion, adult[1], kind)
-    scale = _motion_scale(prov, mood, body.motion_strength)
+    long_prompt = _long_prompt_workflow(prov)
+    if sliders:
+        if body.lora_strengths is not None:
+            _save_video_loras(body.lora_strengths, sliders)
+        wfl = images.set_power_loras(json.loads(prov["video_workflow"]), _video_lora_values())
+        installed = (await _comfy_lists((prov.get("base_url") or "http://127.0.0.1:8188").rstrip("/")))["loras"]
+        prov = {**prov, "video_workflow": json.dumps(images.fit_power_loras(wfl, installed))}
+    # the img2vid workflow keeps its own tested LoRA strengths unless a strength is picked in the Animate box
+    scale = 1.0 if long_prompt and not body.motion_strength else _motion_scale(prov, mood, body.motion_strength)
     size = _video_size(still, kind)
-    return {"prov": prov, "still": still, "prompt": prompt, "negative": negative, "scale": scale, "size": size, "clean": clean}
-
-
-async def _animate_run(plan: dict) -> None:
+    seconds = None       # adult clips default to 10 seconds (Picture makers → Adult (NSFW) videos), for a workflow that has a length box (img2vid)
+    if adult[1]:
+        try:
+            seconds = max(2.0, min(30.0, float(prov.get("video_nsfw_seconds") or 10)))
+        except (TypeError, ValueError):
+            seconds = 10.0
+    script = None
     try:
-        data, ext = await images.animate(plan["prov"], plan["still"], plan["prompt"], plan["size"], plan["negative"], plan["scale"])
+        wfd = json.loads(prov.get("video_workflow") or "{}")
+        boxes = images.h3_boxes(wfd)
+        if "timeline" not in boxes:
+            seconds = None
+        if draft and kind == "h3":      # only the ✨ draft button ever asks an AI to write a prompt
+            ex = images.script_example(wfd)
+            if ex:
+                script = {"example": ex, "seconds": seconds or boxes.get("seconds") or 10.0}
+    except ValueError:
+        seconds = None
+    art = dict((story or {}).get("art") or {})
+    prompt = own or template or prompt
+    return {"prov": prov, "still": still, "prompt": prompt, "negative": negative, "scale": scale, "size": size, "clean": clean, "script": script, "seconds": seconds, "story": story, "motion": motion,
+            "note": (f"The ready-made prompt was not used ({why_not}); using the older workflow." if why_not else ""),
+            "subject": _video_subject(story, clean, 400), "direction": images.plain(art.get("direction") or "").strip().rstrip(".")}
+
+
+async def _animate_run(plan: dict, j: dict | None = None) -> None:
+    if j is not None and plan.get("note"):
+        j["current"] = plan["note"] + " Making the video (this can take several minutes)…"
+    try:
+        data, ext = await images.animate(plan["prov"], plan["still"], plan["prompt"], plan["size"], plan["negative"], plan["scale"], plan.get("seconds"))
     except images.ImageError as e:
         raise HTTPException(502, str(e))
     _attach_video(plan["clean"], data)
@@ -5242,7 +5527,7 @@ async def animate_picture(body: AnimateIn):
 
     async def work(j: dict) -> None:
         j["current"] = "Making the video (this can take several minutes)…"
-        await _animate_run(plan)
+        await _animate_run(plan, j)
         j["done"] = 1
 
     asyncio.create_task(_run_job(job, work))
@@ -5337,7 +5622,7 @@ async def animate_all(sid: str, body: AnimateAllIn):
                 raise HTTPException(409, "Stopped.")
             j["current"] = f"Making video {i + 1} of {len(todo)} (each can take several minutes)…"
             try:
-                await _animate_run(await _animate_plan(AnimateIn(url=u, story=sid, motion_strength=body.motion_strength)))
+                await _animate_run(await _animate_plan(AnimateIn(url=u, story=sid, motion_strength=body.motion_strength)), j)
                 j["result"]["made"] += 1
             except HTTPException as e:
                 if images._stopped(j["started"]):
@@ -5392,7 +5677,7 @@ async def _auto_worker() -> None:
 
         async def work(j: dict, clean=clean, sid=sid) -> None:
             j["current"] = "Making a video of the new picture…"
-            await _animate_run(await _animate_plan(AnimateIn(url=clean, story=sid)))
+            await _animate_run(await _animate_plan(AnimateIn(url=clean, story=sid)), j)
             j["done"] = 1
 
         await _run_job(job, work)
