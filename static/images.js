@@ -231,11 +231,11 @@ function showSaveAsPortrait(url) {
 // ---------- import a portrait pack from a folder ----------
 function showImportPortraits() {
   let last = ""; try { last = localStorage.getItem("portraitFolder") || ""; } catch (e) { /* optional */ }
-  modal(`<h2>Import portraits from a folder</h2>
+  modal(`<h2>📥 Import portraits from a folder</h2>
     <p class="hint">Point to a folder that has one sub-folder per character, each holding pictures named for moods (for example <code>Mara/Angry 1.webp</code>). A folder named after your story can sit inside it.
       Pictures are copied: your originals are never moved or changed. Pictures that were already imported are skipped.</p>
     <label>Folder path on this computer</label><input id="ipPath" value="${esc(last)}" placeholder="/home/you/Pictures/My Story">
-    <div class="actions" style="justify-content:flex-start"><button id="ipScan" class="primary">Preview</button></div>
+    <div class="actions left"><button id="ipScan" class="primary">Preview</button></div>
     <div id="ipOut"></div>
     <label class="chk"><input type="checkbox" id="ipLabel" checked> Afterwards, have the helper model name each picture's expression (smile, shy, angry…), so the mood tags can use them</label>
     <div class="actions"><button id="mClose">Cancel</button><button id="ipGo" class="primary hidden">Import these pictures</button></div>`);
@@ -272,7 +272,8 @@ function showImportPortraits() {
 
 // ---------- art style dropdown (🖼 Art → Style & options, and Settings for new stories) ----------
 // Offers the styles that make sense for what the app found: your local checkpoint(s) and any online picture service with a key.
-function mountArtStyle(el, picker, current) {
+function mountArtStyle(el, picker, current, forNew = false) {     // forNew: the starting style of new stories, whatever story is open
+  const st0 = forNew ? null : story;
   let value = current || "", picked = "";   // picked = the id of a style chosen in this window (applied in full when settings are saved)
   const render = () => {
     const o = picker.opts(); if (!o) { el.innerHTML = ""; return; }
@@ -287,9 +288,9 @@ function mountArtStyle(el, picker, current) {
     const match = ART_STYLES.find((s) => s.id === picked) || ART_STYLES.find((s) => s.direction === value);
     const star = (s) => (fam && s.family === fam ? " ★" : "");
     const none = !online && !local.length;
-    el.innerHTML = `<div class="field"><label>Art style <small class="muted">for ${story ? "this story's" : "new stories'"} pictures</small></label>
+    el.innerHTML = `<div class="field"><label>Art style <small class="muted">for ${st0 ? "this story's" : "new stories'"} pictures</small></label>
       <select id="sArtStyle" ${none ? "disabled" : ""}><option value="">${value && !match ? "Keep my own style" : "No style chosen"}</option>${styles.map((s) => `<option value="${esc(s.id)}" ${match && match.id === s.id ? "selected" : ""}>${esc(s.label)}${star(s)}</option>`).join("")}</select>
-      ${story ? `<div class="row" style="gap:.5rem;margin-top:.4rem"><button class="ghost small" id="sArtSave" type="button">Save this story's whole picture look as a style…</button>${match && match.user ? `<button class="ghost small" id="sArtDel" type="button">Delete “${esc(match.label)}”</button>` : ""}</div>` : ""}
+      ${st0 ? `<div class="row" style="gap:.5rem;margin-top:.4rem"><button class="ghost small" id="sArtSave" type="button">Save this story's whole picture look as a style…</button>${match && match.user ? `<button class="ghost small" id="sArtDel" type="button">Delete “${esc(match.label)}”</button>` : ""}</div>` : ""}
       <div class="hint">${none ? "Add an API key for Gemini, Grok or OpenAI, or start ComfyUI with a checkpoint, and styles that suit them appear here."
         : `Styles for ${[online ? "your online picture services" : "", local.length ? "your local checkpoint" + (local[0].models.length > 1 ? "s" : "") : ""].filter(Boolean).join(" and ")}${fam ? ". ★ = suits the selected checkpoint" : ""}. You can still write your own art direction under “Look of the pictures” (🖼 Art → Style &amp; options).`}</div></div>`;
     const sel = el.querySelector("#sArtStyle");
@@ -321,7 +322,7 @@ document.addEventListener("change", (e) => {
   else if (box && sel.value === "custom") { box.focus(); }
 });
 
-// ---------- Art tab (inside the Player panel) ----------
+// ---------- Art tab (inside 🖼 Art) ----------
 function artTabHtml() {
   const a = (story && story.art) || {};
   return `<div id="tabArt" class="hidden">
@@ -331,7 +332,7 @@ function artTabHtml() {
     <textarea class="short" id="artDir" rows="4" placeholder="e.g. anime light-novel illustration, soft cel shading, muted autumn palette, cinematic lighting">${esc(a.direction || "")}</textarea>
     <label>Setting: the world your characters belong to. Every generated character (portraits, candidates, your avatar) is dressed and styled to fit it</label>
     <textarea class="short" id="artSetting" rows="3" placeholder="Written automatically from your story prompt the first time a character is drawn. Edit freely.">${esc(a.setting || "")}</textarea>
-    <div class="actions" style="justify-content:flex-start;margin-top:4px"><button id="artSettingGen">✨ Write it from the story prompt</button><span class="hint" id="artSettingNote"></span></div>
+    <div class="actions left"><button id="artSettingGen">✨ Write it from the story prompt</button><span class="hint" id="artSettingNote"></span></div>
     <label>Negative prompt: things to keep out of pictures</label>
     <textarea class="short" id="artNeg" rows="2">${esc(a.negative || "")}</textarea>
     <div class="grid2" style="grid-template-columns:1fr 2fr"><div><label>Scene picture shape</label>
@@ -359,7 +360,7 @@ function artTabHtml() {
     <div class="hint">Every scene picture also has a Reframe menu in the story to redraw it tall, wide, or square. The drawn size only applies to your own computer's ComfyUI (online services have fixed sizes) and uses more video memory and time; if the picture duplicates people, go back to Standard.</div>
     <div class="grid2" style="grid-template-columns:1fr 2fr"><div><label>Show scene pictures</label><select id="artSceneWhere"><option value="reply">Under the reply</option><option value="banner_top">A banner above the narration</option><option value="banner_bottom">A banner below the narration</option><option value="panel">In the side panel (the “Right now” card)</option></select></div><div></div></div>
     <label class="chk"><input type="checkbox" id="artSceneNs" ${a.scene_nsfw_auto !== false ? "checked" : ""}> Switch to the adult picture maker automatically for erotic moments (adult stories only: when the scene names nudity or sex, or is full of kissing, undressing and similar. Uses the adult maker chosen in Picture makers → Adult (NSFW) pictures, or else the main one with adult wording.)</label>
-    <div class="actions" style="justify-content:flex-start;margin:2px 0 6px"><button id="artPlaces" type="button">📍 Places… (fixed pictures of rooms you return to often)</button></div>
+    <div class="actions left" style="margin:2px 0 6px"><button id="artPlaces" type="button">📍 Places… (fixed pictures of rooms you return to often)</button></div>
     </details>
     <details class="sub"><summary>Side panel card</summary>
     <label class="chk"><input type="checkbox" id="artNow" ${a.now_card ? "checked" : ""}> Show who you are talking to in the side panel: their picture, mood and what they are wearing, in place of your avatar (the helper model updates it after each reply; off by default).</label>
@@ -368,7 +369,7 @@ function artTabHtml() {
       <label class="chk"><input type="checkbox" id="artNowNs" ${a.now_nsfw_auto !== false ? "checked" : ""}> Switch to the adult picture maker automatically when what they are doing or wearing is erotic (adult stories only; applies to the “new picture each turn” option).</label>
       <div class="hint">A new picture each turn uses their saved pictures for the face and is drawn in the background after the reply, only when what they are doing or wearing changes. It uses your picture maker once per change (on a local ComfyUI, a few seconds of GPU each time).</div></div>
     </details>
-    <p class="hint">Both switches add a short instruction for the narrator. Changing them makes the next Claude turn rewrite the prompt cache once.</p>
+    <p class="hint">The portrait and scene-picture switches add a short instruction for the narrator. Changing one makes the next Claude turn rewrite the prompt cache once.</p>
   </div>`;
 }
 function artTabInit() { const a = (story && story.art) || {}; if ($("artSceneWhere")) $("artSceneWhere").value = a.scene_where || "reply"; if ($("artPlaces")) $("artPlaces").onclick = () => { artBack = () => showArtHub("Style"); showPlaces({ back: () => showArtHub("Style") }); };
@@ -411,7 +412,7 @@ function showCastGroup(name) {
 async function showGenericEditor() {
   const presets = await api("/generic-presets"), have = (story.cast || []).filter((c) => c.generic);
   const taken = new Set((story.cast || []).map((c) => c.name.toLowerCase()));
-  modal(`<h2>Generic characters</h2>
+  modal(`<h2>👥 Generic characters</h2>
     <p class="hint">Throwaway characters for people with no name: the waiter, a guard, someone in the crowd. When the narrator brings in an unnamed person it uses one of these (by role, never a made-up name) and shows their picture. They appear as one "Generic Characters" card in the Cast.</p>
     ${have.length ? `<p class="hint">Already in this story: ${esc(have.map((c) => c.name).join(", "))}.</p>` : ""}
     <label>Pick from the list</label>
@@ -443,9 +444,9 @@ async function showGenericEditor() {
 }
 function showGroupEditor() {
   const cast = story.cast || [], existing = [...new Set(cast.map((c) => c.group).filter(Boolean))];
-  modal(`<h2>Group characters</h2><p class="hint">Grouped characters show as one card in the Cast. Each keeps their own pictures and bio.</p>
+  modal(`<h2>👥 Group characters</h2><p class="hint">Grouped characters show as one card in the Cast. Each keeps their own pictures and bio.</p>
     <label>Group name</label><input id="gName" value="${esc(existing[0] || "Generic Characters")}">
-    <div class="actions" style="justify-content:flex-start"><button id="gGuess">Tick likely generic characters</button></div>
+    <div class="actions left"><button id="gGuess">Tick likely generic characters</button></div>
     <div class="chkgrid">${cast.map((c) => `<label class="chk"><input type="checkbox" value="${esc(c.slug)}" ${c.group ? "checked" : ""}> ${esc(c.name)}${c.group ? ` <small>(${esc(c.group)})</small>` : ""}</label>`).join("")}</div>
     <div class="actions"><button id="gCancel">Cancel</button><button class="primary" id="gSave">Save</button></div>`);
   $("gCancel").onclick = () => showCast("Characters");
@@ -480,8 +481,7 @@ function showCast(tab = "Characters") {
   modal(`<h2>🎭 Cast &amp; gallery</h2>
     <div class="tabs"><button class="tab ctab" data-tab="Characters">Characters (${(story.cast || []).length})</button><button class="tab ctab" data-tab="Relationships">Relationships</button><button class="tab ctab" data-tab="Gallery">Gallery (${items.length})</button><button class="tab ctab" data-tab="Intro">Intro panels (${(story.intro_images || []).length})</button></div>
     <div id="cTabCharacters"><p class="hint">Click a character to see their bio, key events and all their pictures. The card shows their normal picture.</p>
-      ${(() => { const sb = story.statsheets || {}; return `<div class="sub" id="cSheetBox"><label class="chk top"><input type="checkbox" id="cSheetOn" ${sb.on ? "checked" : ""}><span><b>📋 Character sheets for NPCs</b><span class="hint">Optional. Each non-player character gets a Sheet tab with stats, notes and your own picture. The narrator is sent a character's sheet whenever they are in the scene, and can keep the numbers up to date as the story goes. Off by default; switching it off keeps what you wrote.</span></span></label>
-        <label class="chk ${sb.on ? "" : "hidden"}" id="cSheetAutoRow" style="margin-left:24px"><input type="checkbox" id="cSheetAuto" ${sb.auto === false ? "" : "checked"}><span>Let the narrator update the sheets (it adds a hidden line when a stat changes)</span></label></div>`; })()}
+      <p class="hint" id="cSheetBox">📋 Character sheets for NPCs (stats and notes the narrator reads): <b>${story.statsheets && story.statsheets.on ? "on" : "off"}</b> <button type="button" class="mini" id="cSheetGo">Change…</button></p>
       <div class="cardgrid">${castCards(card)}<button class="charcard addcard" id="cAdd"><div class="noart">＋ Add character</div></button><button class="charcard addcard" id="cLib"><div class="noart">👥 From the library</div></button></div>
       <details class="fold"><summary>Cast tools</summary>
         <div class="tooltable">
@@ -524,10 +524,7 @@ function showCast(tab = "Characters") {
   $("cVoices").onclick = () => showVoices();
   $("cGroupOn").onchange = async (e) => { story = await api(`/stories/${story.id}/group-cast?on=${e.target.checked}`, { method: "PUT" }); showCast("Characters"); };
   $("cAdd").onclick = () => showCharacter(null);
-  $("cSheetOn").onchange = async () => {
-    try { story = await api(`/stories/${story.id}/statsheets`, { method: "PUT", body: { on: $("cSheetOn").checked } }); showCast("Characters"); } catch (e) { alert(e.message); }
-  };
-  $("cSheetAuto").onchange = async () => { try { story = await api(`/stories/${story.id}/statsheets`, { method: "PUT", body: { auto: $("cSheetAuto").checked } }); } catch (e) { alert(e.message); } };
+  $("cSheetGo").onclick = () => openSetting("fSheets");
   $("cLib").onclick = () => showCastLibrary();
   $("cImport").onclick = () => showImportPortraits();
   $("cFindArt").onclick = () => showArtDialog({});
@@ -640,14 +637,14 @@ function showCharacter(slug, tab = "Bio") {
     const namesIn = (o) => [...moodsHere, ...own(o).filter((m) => !moodsHere.includes(m))];      // an outfit keeps showing its pictures after the usual one of that name is removed
     const ofTotal = outs.reduce((t, [o]) => t + own(o).length, 0);
     return `<div class="sub" style="margin-top:10px"><b>👗 Outfits</b> ${outs.length ? countBadge(ofTotal, 0) : ""} <span class="hint">Each picture above can have a version in each outfit. The usual pictures stay as they are.${hiddenN ? " Pictures that show the body without clothes (nude, positions, finishes…) are not listed: they always use the usual picture." : ""}</span>
-      <div class="actions" style="justify-content:flex-start;margin:6px 0"><label class="hint" style="margin:0 4px 0 0">Wearing now:</label><select id="ofWear"><option value="">Usual look</option>${outs.map(([o]) => `<option value="${esc(o)}" ${c.outfit === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select><button class="ofclrall" ${ofTotal ? "" : "disabled"} title="Delete the pictures of every outfit (the outfits themselves stay)">🗑 Delete all outfit pictures</button></div>
+      <div class="actions left" style="margin:6px 0"><label class="hint" style="margin:0 4px 0 0">Wearing now:</label><select id="ofWear"><option value="">Usual look</option>${outs.map(([o]) => `<option value="${esc(o)}" ${c.outfit === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select><button class="ofclrall" ${ofTotal ? "" : "disabled"} title="Delete the pictures of every outfit (the outfits themselves stay)">🗑 Delete all outfit pictures</button></div>
       ${outs.map(([o, d]) => `<details class="sub" data-sec="${esc("of:" + o)}"${secOpen("of:" + o, c.outfit === o)}><summary><b>${esc(o)}</b> ${countBadge(own(o).length, namesIn(o).length)} <small class="muted">${esc(oneLine(d, 60))}</small></summary>
         <label>What it looks like <small class="hint">(the artist is told this instead of their usual clothes)</small></label><input class="ofdesc" data-o="${esc(o)}" value="${esc(d)}">
-        <div class="actions" style="justify-content:flex-start;margin:4px 0"><button class="ofall" data-o="${esc(o)}" ${moodsHere.length ? "" : "disabled"} title="Draw a version of every picture above that does not have one in this outfit yet">Draw all missing</button><button class="ofclr" data-o="${esc(o)}" ${Object.keys((c.outfit_pics || {})[o] || {}).length ? "" : "disabled"} title="Delete every picture of this outfit (the outfit itself stays)">🗑 Delete its pictures</button><button class="ofrm" data-o="${esc(o)}">Remove outfit</button></div>
+        <div class="actions left" style="margin:4px 0"><button class="ofall" data-o="${esc(o)}" ${moodsHere.length ? "" : "disabled"} title="Draw a version of every picture above that does not have one in this outfit yet">Draw all missing</button><button class="ofclr" data-o="${esc(o)}" ${Object.keys((c.outfit_pics || {})[o] || {}).length ? "" : "disabled"} title="Delete every picture of this outfit (the outfit itself stays)">🗑 Delete its pictures</button><button class="ofrm" data-o="${esc(o)}">Remove outfit</button></div>
         <div class="moods">${namesIn(o).map((m) => fig(o, m)).join("") || '<span class="hint">Draw some usual pictures first, or drag pictures here.</span>'}</div></details>`).join("")}
       ${outs.length ? '<div class="hint">Drag a picture onto an outfit to move it there (hold Ctrl while dropping to copy it instead). Picture files from your computer can be dropped on an outfit too.</div>' : ""}
-      <div class="actions" style="justify-content:flex-start;margin-top:6px"><input id="ofName" placeholder="Outfit name, e.g. swimsuit" size="18"><input id="ofNewDesc" placeholder="What it looks like" style="flex:1;min-width:160px"><button id="ofAdd">Add outfit</button></div>
-      ${Object.keys(SUGGESTED_OUTFITS).filter((k) => !(c.outfits || {})[k]).length ? `<div class="actions" style="justify-content:flex-start;margin-top:4px"><span class="hint">Ideas:</span>${Object.keys(SUGGESTED_OUTFITS).filter((k) => !(c.outfits || {})[k]).map((k) => `<button class="ofidea" data-o="${esc(k)}" title="${esc(SUGGESTED_OUTFITS[k])}">＋ ${esc(k)}</button>`).join("")}</div>` : ""}
+      <div class="actions left"><input id="ofName" placeholder="Outfit name, e.g. swimsuit" size="18"><input id="ofNewDesc" placeholder="What it looks like" style="flex:1;min-width:160px"><button id="ofAdd">Add outfit</button></div>
+      ${Object.keys(SUGGESTED_OUTFITS).filter((k) => !(c.outfits || {})[k]).length ? `<div class="actions left"><span class="hint">Ideas:</span>${Object.keys(SUGGESTED_OUTFITS).filter((k) => !(c.outfits || {})[k]).map((k) => `<button class="ofidea" data-o="${esc(k)}" title="${esc(SUGGESTED_OUTFITS[k])}">＋ ${esc(k)}</button>`).join("")}</div>` : ""}
       <div class="aStatus hint" id="ofStatus">${esc(outfitNote)}</div></div>`;
   };
   // Pictures of this character at the story's places: each place gets its own version of each picture, drawn with the place behind them. The narrator picks with @place.
@@ -662,10 +659,10 @@ function showCharacter(slug, tab = "Bio") {
         : `<figure class="mood empty"><div class="noart">${esc(m)}</div><figcaption><button class="pldraw" data-k="${esc(k)}" data-m="${esc(m)}" title="Draw ${esc(m)} at this place">＋ Draw</button> <label class="btnlike" title="Use your own picture"><input type="file" class="plup" data-k="${esc(k)}" data-m="${esc(m)}" accept="image/png,image/jpeg,image/webp,image/gif" hidden>📁</label></figcaption></figure>`; };
     const plTotal = Object.values(c.place_pics || {}).reduce((t, pics) => t + Object.keys(pics || {}).length, 0);
     return `<div class="sub" style="margin-top:10px"><b>📍 Pictures at places</b> ${countBadge(plTotal, 0)} <button class="plclrall" ${plTotal ? "" : "disabled"} title="Delete the pictures of every place, including each outfit's versions (the places themselves stay)">🗑 Delete all place pictures</button> <span class="hint">${esc(c.name)} drawn at a place from the story, with the place behind them. The narrator can pick one with @place in the picture tag. The usual pictures stay as they are.</span>
-      ${story.art && story.art.outfits && outs.length ? `<div class="actions" style="justify-content:flex-start;margin:6px 0"><label class="hint" style="margin:0 4px 0 0">In outfit:</label><select id="plOutfit"><option value="">Usual look</option>${outs.map((o) => `<option value="${esc(o)}" ${useOut === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></div>` : ""}
+      ${story.art && story.art.outfits && outs.length ? `<div class="actions left" style="margin:6px 0"><label class="hint" style="margin:0 4px 0 0">In outfit:</label><select id="plOutfit"><option value="">Usual look</option>${outs.map((o) => `<option value="${esc(o)}" ${useOut === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></div>` : ""}
       ${places.map((p) => { const k = pk(p.name) + (useOut ? "@" + useOut : ""), n = Object.keys((c.place_pics || {})[k] || {}).length;
         return `<details class="sub" data-sec="${esc("pl:" + k)}"${secOpen("pl:" + k, !!n)}><summary><b>${esc(p.name)}</b> ${countBadge(n, new Set([...moodsHere, ...Object.keys((c.place_pics || {})[k] || {})]).size)} <small class="muted">${esc(oneLine(p.description, 60))}</small></summary>
-          <div class="actions" style="justify-content:flex-start;margin:4px 0"><button class="plall" data-k="${esc(k)}" ${moodsHere.length ? "" : "disabled"} title="Draw a version of every picture above that does not have one here yet">Draw all missing</button><button class="plclr" data-k="${esc(k)}" data-name="${esc(p.name)}" ${n ? "" : "disabled"} title="Delete every picture of ${esc(c.name)} at this place${useOut ? " in this outfit" : ""} (the place itself stays)">🗑 Delete its pictures${useOut ? " (in " + esc(useOut) + ")" : ""}</button></div>
+          <div class="actions left" style="margin:4px 0"><button class="plall" data-k="${esc(k)}" ${moodsHere.length ? "" : "disabled"} title="Draw a version of every picture above that does not have one here yet">Draw all missing</button><button class="plclr" data-k="${esc(k)}" data-name="${esc(p.name)}" ${n ? "" : "disabled"} title="Delete every picture of ${esc(c.name)} at this place${useOut ? " in this outfit" : ""} (the place itself stays)">🗑 Delete its pictures${useOut ? " (in " + esc(useOut) + ")" : ""}</button></div>
           <div class="moods">${[...moodsHere, ...Object.keys((c.place_pics || {})[k] || {}).filter((m) => !moodsHere.includes(m))].map((m) => fig(k, m)).join("") || '<span class="hint">Draw some usual pictures first.</span>'}</div></details>`; }).join("")}
       <div class="aStatus hint" id="plStatus"></div></div>`;
   };
@@ -677,12 +674,12 @@ function showCharacter(slug, tab = "Bio") {
   const sheetPanel = () => !sheetOn ? "" : `<div id="chSheet" class="hidden">
       <p class="hint">${esc(c.name)}'s sheet. The narrator is sent it whenever ${esc(c.name.split(" ")[0])} is in the recent story${(story.statsheets || {}).auto === false ? "" : ", and updates the numbers itself when something changes"}. The stats are free: use the ones your story's rules use.${sh.turn ? ` <small class="muted">Last changed by the story at reply ${Math.ceil(sh.turn / 2)}.</small>` : ""}</p>
       <div id="shRows">${(sh.stats || []).map(statRow).join("")}</div>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" id="shAdd">＋ Add a stat</button><select id="shPreset" title="Add a ready-made set of stats (only the ones that are missing)"><option value="">Add a ready-made set…</option><option value="simple">Level, HP</option><option value="rpg">Level, HP, Strength, Agility, Intellect, Charisma</option><option value="dnd">Level, HP, AC, STR, DEX, CON, INT, WIS, CHA</option></select></div>
+      <div class="actions left"><button type="button" id="shAdd">＋ Add a stat</button><select id="shPreset" title="Add a ready-made set of stats (only the ones that are missing)"><option value="">Add a ready-made set…</option><option value="simple">Level, HP</option><option value="rpg">Level, HP, Strength, Agility, Intellect, Charisma</option><option value="dnd">Level, HP, AC, STR, DEX, CON, INT, WIS, CHA</option></select></div>
       <label>Notes <small class="hint">(skills, gear, abilities, anything else; sent to the narrator with the stats)</small></label><textarea class="short" id="shNotes" rows="4" maxlength="1200">${esc(sh.notes || "")}</textarea>
       <label>Your own picture <small class="hint">(a stat card or anything you like, for you only: it is not sent to the narrator)</small></label>
       <div class="shimg">${sh.image ? `<a href="${esc(sh.image)}" target="_blank"><img src="${esc(sh.image)}" alt="" style="max-width:100%;max-height:360px;border-radius:8px"></a>` : '<span class="hint">No picture yet.</span>'}</div>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><label class="btnlike">${sh.image ? "Replace picture…" : "Upload a picture…"}<input type="file" id="shFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${sh.image ? '<button type="button" id="shImgDel">Remove picture</button>' : ""}</div>
-      <div class="actions"><button type="button" class="danger" id="shClear">Clear the sheet</button><span style="flex:1"></span><span class="hint" id="shStatus"></span><button type="button" class="primary" id="shSave">Save sheet</button></div></div>`;
+      <div class="actions left"><label class="btnlike">${sh.image ? "Replace picture…" : "Upload a picture…"}<input type="file" id="shFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${sh.image ? '<button type="button" id="shImgDel">Remove picture</button>' : ""}</div>
+      <div class="actions"><button type="button" class="danger" id="shClear">Clear the sheet</button><span class="grow"></span><span class="hint" id="shStatus"></span><button type="button" class="primary" id="shSave">Save sheet</button></div></div>`;
   modal(`<div class="charhead"><button id="chBack">← Cast</button><h2>${esc(c.name || "New character")}</h2></div>
     <div class="tabs"><button class="tab chtab" data-tab="Bio">Bio</button><button class="tab chtab" data-tab="Events"${isNew ? " disabled" : ""}>Key events (${(c.events || []).length})</button><button class="tab chtab" data-tab="Images"${isNew ? " disabled" : ""}>Images (${Object.keys(c.moods || {}).length})</button>${sheetOn ? '<button class="tab chtab" data-tab="Sheet">📋 Sheet</button>' : ""}</div>
 
@@ -691,7 +688,7 @@ function showCharacter(slug, tab = "Bio") {
         <label>Name</label><input id="chName" value="${esc(c.name)}" placeholder="Name">
         <label>Also called <small class="hint">(other names the story uses for them: first name, nickname, title; separate with commas)</small></label><input id="chAka" value="${esc((c.aka || []).join(", "))}" placeholder="e.g. a nickname or title">
         ${c.generic && !isNew ? `<div class="aiBox"><b>Did you learn their name?</b> <small class="muted">This is a generic stand-in. Type the name they gave and its key events move to that person's card (the app also notices this by itself when a reply gives their name).</small>
-          <div class="actions" style="justify-content:flex-start;margin-top:6px"><input id="chNamedName" placeholder="Their name" style="max-width:220px"><button id="chNamedGo" type="button">Move their events</button><span class="hint" id="chNamedNote"></span></div></div>` : ""}
+          <div class="actions left"><input id="chNamedName" placeholder="Their name" style="max-width:220px"><button id="chNamedGo" type="button">Move their events</button><span class="hint" id="chNamedNote"></span></div></div>` : ""}
         <div class="grid2" style="grid-template-columns:1fr 2fr"><div><label>Species <small class="hint">(empty = human)</small></label><input id="chSpecies" list="speciesList" value="${esc(c.species || "")}" placeholder="human"><datalist id="speciesList">${Object.values(story.species || {}).map((x) => `<option value="${esc(x.name)}">`).join("")}</datalist></div>
           <div><label>Picture maker <small class="hint">(for this character; empty = their species' or the story's)</small></label><select id="chMaker"></select></div></div>
         ${(() => { const sp = c.species && (story.species || {})[c.species.toLowerCase()]; const rl = sp ? [["main", "look"], ["male", "male"], ["female", "female"], ["daily", "daily clothing"], ["combat", "combat clothing"]].map(([k, l]) => [l, k === "main" ? sp.reference_url : (sp.refs || {})[k]]).filter((x) => x[1]) : []; return sp && rl.length
@@ -699,39 +696,39 @@ function showCharacter(slug, tab = "Bio") {
           : `<div class="hint">The first picture drawn for a new species becomes its reference: later characters of that species keep its look (skin, crests, build) but are drawn as their own person. Species traits are written under 🖼 Art → Overview → Species &amp; makers.</div>`; })()}
         <label>How they look <small class="hint">(what the artist is told: age, hair, eyes, build, clothing, distinctive features)${(c.invented || []).length ? ` <b>🎲 Made up by the app</b> (the story did not describe them): change it if you like` : ""}</small></label><textarea class="short" id="chApp" rows="3">${esc(c.appearance)}</textarea>
         <label>Face in words <small class="hint">(optional. Picture makers that cannot take reference pictures only know a face from words: this is put first in every picture prompt, so the face stays the same. Hair colour belongs here too)</small></label><textarea class="short" id="chFace" rows="3" placeholder="e.g. oval face, soft jawline, dark brown almond eyes, straight thin brows, small nose, full lips, fair skin, shoulder-length dark brown bob with straight bangs">${esc(c.face || "")}</textarea>
-        ${isNew ? "" : '<div class="actions" style="justify-content:flex-start;margin:2px 0 6px"><button id="chFaceWrite" type="button" title="A helper model that can see pictures describes their face from their normal picture. Nothing is saved until you press Save.">👁 Describe the face from their picture</button><span class="hint" id="chFaceNote"></span></div>'}
+        ${isNew ? "" : '<div class="actions left" style="margin:2px 0 6px"><button id="chFaceWrite" type="button" title="A helper model that can see pictures describes their face from their normal picture. Nothing is saved until you press Save.">👁 Describe the face from their picture</button><span class="hint" id="chFaceNote"></span></div>'}
         ${!isNew && ((config.image_providers || []).find((x) => x.type === "comfyui") || {}).anima_ref && (c.moods || {})["normal 1"] ? `<label>Same face: head cut <small class="hint">(outfit, action, Right now and one-character scene pictures copy only this part of “normal 1”. It should show the whole head and hair and as little clothing as possible. Saved when you let go of the slider.)</small></label>
-        <div class="actions" style="justify-content:flex-start;align-items:flex-start;gap:10px;margin:2px 0 6px"><img id="chFaceCropImg" alt="Head cut used for the same face" style="width:110px;border-radius:8px" src="/api/stories/${story.id}/cast/${encodeURIComponent(c.slug)}/face-crop?bottom=${c.face_crop || 0.4}&v=${encodeURIComponent(c.moods["normal 1"])}"><input id="chFaceCrop" type="range" min="0.2" max="0.9" step="0.02" value="${c.face_crop || 0.4}" aria-label="How far down the head cut reaches" style="max-width:260px"></div>` : ""}
+        <div class="actions left" style="align-items:flex-start;gap:10px;margin:2px 0 6px"><img id="chFaceCropImg" alt="Head cut used for the same face" style="width:110px;border-radius:8px" src="/api/stories/${story.id}/cast/${encodeURIComponent(c.slug)}/face-crop?bottom=${c.face_crop || 0.4}&v=${encodeURIComponent(c.moods["normal 1"])}"><input id="chFaceCrop" type="range" min="0.2" max="0.9" step="0.02" value="${c.face_crop || 0.4}" aria-label="How far down the head cut reaches" style="max-width:260px"></div>` : ""}
         <label>Face LoRA <small class="hint">(optional. A LoRA trained on this character's face, from ComfyUI's loras folder. It is added whenever ComfyUI draws them: pictures, scenes and the Now card. It only works with the kind of model it was trained for)</small></label>
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;gap:6px;margin:2px 0 6px"><select id="chFaceLora" style="max-width:320px"><option value="">(none)</option></select><input id="chFaceLoraSt" type="number" step="0.05" min="-2" max="2" value="${esc(String(c.face_lora_strength ?? 1))}" style="width:80px" title="Strength: 0.7 to 1.0 is usual"><input id="chFaceTrig" value="${esc(c.face_trigger || "")}" placeholder="trigger words (filled in from the LoRA)" style="max-width:220px"></div>
-        <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button id="chAppSuggest" ${isNew ? "disabled" : ""}>Suggest from the story</button></div></div></div>
+        <div class="actions left" style="margin:2px 0 6px"><select id="chFaceLora" style="max-width:320px"><option value="">(none)</option></select><input id="chFaceLoraSt" type="number" step="0.05" min="-2" max="2" value="${esc(String(c.face_lora_strength ?? 1))}" style="width:80px" title="Strength: 0.7 to 1.0 is usual"><input id="chFaceTrig" value="${esc(c.face_trigger || "")}" placeholder="trigger words (filled in from the LoRA)" style="max-width:220px"></div>
+        <div class="actions left" style="margin:4px 0 0"><button id="chAppSuggest" ${isNew ? "disabled" : ""}>Suggest from the story</button></div></div></div>
       <label>Names and forms of address <small class="hint">(optional: which names or titles each person uses for this character, and who is allowed to. Sent to the narrator every turn, so it can keep names consistent. For example: a given name only close friends use, a nickname, a title or rank others use, or a name that should stay secret.)</small></label><textarea class="short" id="chAddress" rows="3" maxlength="600">${esc(c.address || "")}</textarea>
       <label>Personality <small class="hint">(traits, how they speak, what they want)</small></label><input id="chPers" value="${esc(c.personality || "")}">
       <label>Bio <small class="hint">(who they are in your story: role, history, relationships)</small></label><textarea class="short" id="chBioText" rows="5">${esc(c.bio || "")}</textarea>
       <label class="chk top"><input type="checkbox" id="chAuthor" ${c.author ? "checked" : ""}><span><b>Tell the narrator about them</b><span class="hint">Sends this character's looks, personality and bio to the narrator every turn. Off: the bio is only shown here.</span></span></label>
-      <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button id="chBioSuggest" ${isNew ? "disabled" : ""}>Suggest a bio from the story</button><button id="chSheetFill" ${isNew ? "disabled" : ""} title="Read the story so far and suggest every box of this character's sheet. Not for early in a story.">✨ Fill the whole sheet from the story…</button></div>
+      <div class="actions left" style="margin:4px 0 0"><button id="chBioSuggest" ${isNew ? "disabled" : ""}>Suggest a bio from the story</button><button id="chSheetFill" ${isNew ? "disabled" : ""} title="Read the story so far and suggest every box of this character's sheet. Not for early in a story.">✨ Fill the whole sheet from the story…</button></div>
       <div class="aiBox"><b>🎲 Make up a character</b> <small class="muted">For someone the story has not described yet, or a brand-new character. The AI writes their looks, personality and bio${c.name ? "" : " (and a name)"} to fit this story. Nothing is saved until you press ${isNew ? "Create character" : "Save"}.</small>
         <input id="chIdea" maxlength="300" placeholder="Optional idea, e.g. a grumpy old blacksmith who owes the guild money" style="margin-top:6px">
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><button id="chInvent" type="button" title="Keep what is typed and make up only the empty boxes">🎲 Fill the empty boxes</button><button id="chInventAll" type="button" title="Make up new looks, personality and bio (the name is kept)">Make them all up again</button><span class="hint" id="chInventNote"></span></div></div>
+        <div class="actions left"><button id="chInvent" type="button" title="Keep what is typed and make up only the empty boxes">🎲 Fill the empty boxes</button><button id="chInventAll" type="button" title="Make up new looks, personality and bio (the name is kept)">Make them all up again</button><span class="hint" id="chInventNote"></span></div></div>
       <div id="chPromptLines"></div><div class="aStatus hint" id="chStatus"></div>
       ${isNew || (story.cast || []).length < 2 ? "" : `<div class="aiBox"><b>Same person as another character?</b> <small class="muted">If the story ended up with this character twice (for example under a nickname and under their full name), fold this entry into the right one: its name becomes an “also called” name there, and its pictures, key events and side-panel row move over.</small>
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><select id="chMergeSel">${(story.cast || []).filter((x) => x.slug !== slug).map((x) => `<option value="${esc(x.slug)}">${esc(x.name)}</option>`).join("")}</select><button id="chMerge">Merge ${esc(c.name)} into them</button></div></div>`}
-      <div class="actions">${isNew ? "" : '<button id="chToLib" title="Keep a copy of this character (description and normal picture) in the Character library, so any story can use them">👥 Save to library</button><button id="chCard" title="Export them as a character card for SillyTavern, Chub and other apps: saved name, looks, face, personality and bio, with their normal picture. Key events and other things from play are left out.">📇 Export card…</button><button class="danger" id="chRemove">Remove character</button><span style="flex:1"></span>'}<button class="primary" id="chSave">${isNew ? "Create character" : "Save"}</button></div></div>
+        <div class="actions left"><select id="chMergeSel">${(story.cast || []).filter((x) => x.slug !== slug).map((x) => `<option value="${esc(x.slug)}">${esc(x.name)}</option>`).join("")}</select><button id="chMerge">Merge ${esc(c.name)} into them</button></div></div>`}
+      <div class="actions">${isNew ? "" : '<button id="chToLib" title="Keep a copy of this character (description and normal picture) in the Character library, so any story can use them">👥 Save to library</button><button id="chCard" title="Export them as a character card for SillyTavern, Chub and other apps: saved name, looks, face, personality and bio, with their normal picture. Key events and other things from play are left out.">📇 Export card…</button><button class="danger" id="chRemove">Remove character</button><span class="grow"></span>'}<button class="primary" id="chSave">${isNew ? "Create character" : "Save"}</button></div></div>
 
     <div id="chEvents" class="hidden">
-      <p class="hint">Important moments for ${esc(c.name || "this character")}. New ones are added automatically after each reply (change this in 📝 Story → ⚙ Writing &amp; panel → Key events); you can edit, delete or add your own.</p>
+      <p class="hint">Important moments for ${esc(c.name || "this character")}. New ones are added automatically after each reply (change this in 📝 Story → ⚙ Story settings → Key events); you can edit, delete or add your own.</p>
       <div id="evList">${(c.events || []).map(eventRow).join("") || '<p class="hint">Nothing logged yet.</p>'}</div>
       <div class="evadd"><input id="evWhen" placeholder="When (e.g. Turn 42)" style="width:150px"><input id="evText" placeholder="What happened" style="flex:1"><button id="evAdd">Add</button></div>
-      <div class="actions" style="justify-content:flex-start"><button id="evRebuild" title="Read the story so far and write this character's event log (your own entries are kept)">Rebuild from the story</button><button id="evCondense" title="Fold the older automatic events into a short history (one helper-AI call). This also happens by itself when the log gets long.">Condense older events</button><span class="hint" id="evStatus"></span></div></div>
+      <div class="actions left"><button id="evRebuild" title="Read the story so far and write this character's event log (your own entries are kept)">Rebuild from the story</button><button id="evCondense" title="Fold the older automatic events into a short history (one helper-AI call). This also happens by itself when the log gets long.">Condense older events</button><span class="hint" id="evStatus"></span></div></div>
 
     ${sheetPanel()}
     <div id="chImages" class="hidden">
       <p class="hint">The card shows the <b>normal</b> picture. Other pictures are moods the narrator can pick above this character's lines. ↻ draws another version and keeps the old one as an earlier version; every picture helps keep their face consistent.</p>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="imOpts">Draw options…</button>${Object.values(c.alts || {}).some((a) => a.length) ? `<button id="imKeepAll" title="Every earlier (replaced) picture becomes a picture of its own with a numbered name (smile 2, smile 3…). The app uses pictures of the same kind in turn.">♻ Reuse earlier pictures as numbered</button>` : ""}
+      <div class="actions left"><button id="imOpts">Draw options…</button>${Object.values(c.alts || {}).some((a) => a.length) ? `<button id="imKeepAll" title="Every earlier (replaced) picture becomes a picture of its own with a numbered name (smile 2, smile 3…). The app uses pictures of the same kind in turn.">♻ Reuse earlier pictures as numbered</button>` : ""}
         <select id="imSet"><option value="basic">Basic set</option><option value="extended">Extended set</option>${categorySetOptions("All: ")}<option value="match">Images my other characters have</option></select><button id="imSetGo">Draw the set</button><button id="imLabel" title="A helper model that can see pictures names the expression on each generically named picture (normal 2, normal 3…), so the narrator's mood tags can pick them">🏷 Name expressions</button></div>
       <div class="castact" style="margin:6px 0"><label for="imMood" class="hint" style="margin:0 4px 0 0">Picture name:</label><input id="imMood" value="normal 1" size="12" title="What this picture is called (its mood): used when drawing and when you upload your own"><button id="imDraw">Draw this one with AI</button><label class="btnlike" title="Use your own picture under this name">📁 Upload my own…<input type="file" id="imFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label></div>
       <div class="aStatus hint" id="imStatus"></div>
-      <div class="actions imcatBar" style="justify-content:flex-start;margin:0 0 4px"><button type="button" id="imMinAll" class="x">Minimize all</button><button type="button" id="imMaxAll" class="x">Expand all</button><span style="flex:1"></span>${isNew ? "" : '<label class="chk imcompare" title="When a new picture takes the place of one, show both side by side and ask which to keep (remembered on this device)"><input type="checkbox" id="imCompare"> Compare after replacing</label>'}${isNew ? "" : '<button type="button" id="imGallery" class="x" title="See all their pictures in one place: filter them, then move, copy or delete several at once">🗂 Gallery &amp; select</button><button type="button" id="imChart" class="x" title="A chart of which pictures they have, by outfit and place: press a gap to draw it">📊 Missing pictures</button><button type="button" id="imBin" class="x" title="Pictures and videos you removed or replaced are kept here for 30 days">🗑 Picture bin</button>'}</div>
+      <div class="actions imcatBar left" style="margin:0 0 4px"><button type="button" id="imMinAll" class="x">Minimize all</button><button type="button" id="imMaxAll" class="x">Expand all</button><span class="grow"></span>${isNew ? "" : '<label class="chk imcompare" title="When a new picture takes the place of one, show both side by side and ask which to keep (remembered on this device)"><input type="checkbox" id="imCompare"> Compare after replacing</label>'}${isNew ? "" : '<button type="button" id="imGallery" class="x" title="See all their pictures in one place: filter them, then move, copy or delete several at once">🗂 Gallery &amp; select</button><button type="button" id="imChart" class="x" title="A chart of which pictures they have, by outfit and place: press a gap to draw it">📊 Missing pictures</button><button type="button" id="imBin" class="x" title="Pictures and videos you removed or replaced are kept here for 30 days">🗑 Picture bin</button>'}</div>
       <div id="imGrid" data-slug="${esc(slug)}">${moodChips()}</div>
       <div id="imEarlierVids"></div>
       ${isNew ? "" : '<div id="imExtras">' + extrasPanel() + "</div>"}
@@ -742,12 +739,12 @@ function showCharacter(slug, tab = "Bio") {
         <textarea class="short" id="imTags" rows="3" placeholder="Written automatically the first time a picture is drawn with a tag-style model."></textarea>
         ${story.nsfw ? `<label style="margin-top:8px">Adult picture tags</label><div class="hint">A separate tag set used ONLY for this character's adult pictures (nude, the positions, the finishes...), so nudity never leaks into everyday pictures and everyday clothes never leak into adult ones. Write who they are (subject count, hair, eyes, skin, build) plus any adult words you want. Empty = the everyday tags above, without their clothing.</div>
         <textarea class="short" id="imTagsAdult" rows="2" placeholder="e.g. 1girl, shoulder-length hair, black hair, brown eyes, dark skin, slim, nude"></textarea>` : ""}
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="imTagsSave">Save my tags</button><button id="imTagsRebuild">Rebuild from the description</button><span class="hint" id="imTagsNote"></span></div></details>`}
-      ${Object.keys(c.moods || {}).length ? '<div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:12px"><button id="imAnimAll" title="Make a short video of each of their pictures (and outfit and place pictures) with your ComfyUI video workflow, one after another. Pictures that already have a video are skipped.">🎬 Animate all their pictures</button><span class="hint" id="imAnimNote" role="status"></span><span style="flex:1"></span><button id="imDelAll" class="danger" title="Delete every picture of this character in this story, including earlier versions">Delete all their pictures</button></div>' : ""}
+        <div class="actions left"><button id="imTagsSave">Save my tags</button><button id="imTagsRebuild">Rebuild from the description</button><span class="hint" id="imTagsNote"></span></div></details>`}
+      ${Object.keys(c.moods || {}).length ? '<div class="actions left" style="margin-top:12px"><button id="imAnimAll" title="Make a short video of each of their pictures (and outfit and place pictures) with your ComfyUI video workflow, one after another. Pictures that already have a video are skipped.">🎬 Animate all their pictures</button><span class="hint" id="imAnimNote" role="status"></span><span class="grow"></span><button id="imDelAll" class="danger" title="Delete every picture of this character in this story, including earlier versions">Delete all their pictures</button></div>' : ""}
       ${config.reuse_art && !isNew ? `<h3>References from other stories</h3>
         <div class="hint">Borrow a character's pictures from another story as a face reference. Only their face and hair are kept; each story's own art style and setting apply, so the result looks like this story. Used when this character has no pictures of their own yet, and as extra references afterwards.</div>
         <div id="imExtList" class="moods">${(c.ext_refs || []).map((r) => `<figure class="mood alt"><img loading="lazy" src="${thumbUrl(r.url, 200)}" alt=""><figcaption title="${esc(r.source)}">${esc(oneLine(r.source, 28))} <button class="x extdel" data-url="${esc(r.url)}" title="Remove this reference">×</button></figcaption></figure>`).join("")}</div>
-        <div class="actions" style="justify-content:flex-start"><select id="imExtSel"><option value="">Loading other stories…</option></select><button id="imExtAdd">Use as reference</button><span class="hint" id="imExtNote"></span></div>` : ""}</div>
+        <div class="actions left"><select id="imExtSel"><option value="">Loading other stories…</option></select><button id="imExtAdd">Use as reference</button><span class="hint" id="imExtNote"></span></div>` : ""}</div>
 
     <div class="actions" style="margin-top:6px"><button id="mClose">Close</button></div>`);
 
@@ -854,7 +851,7 @@ function showCharacter(slug, tab = "Bio") {
     $("chCard").onclick = () => {
       if ($("chCardRow")) { $("chCardRow").remove(); return; }
       $("chCard").closest(".actions").insertAdjacentHTML("afterend", `<div class="cardout" id="chCardRow"><b>📇 Export ${esc(c.name)} as a character card</b><div class="hint">Holds their saved name, looks, face, personality and bio${(c.moods || {})["normal 1"] ? ", with their “normal 1” picture" : ""}; key events and other things from play are left out. Read the bio first if you will share it: it may mention things from your story.</div>
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" data-fmt="png">PNG card</button><button type="button" data-fmt="json">JSON file</button></div></div>`);
+        <div class="actions left"><button type="button" data-fmt="png">PNG card</button><button type="button" data-fmt="json">JSON file</button></div></div>`);
       $("chCardRow").querySelectorAll("[data-fmt]").forEach((b) => b.onclick = async () => {
         try { await saveCard(`/api/stories/${story.id}/cast/${encodeURIComponent(slug)}/card?format=${b.dataset.fmt}`); status("chStatus", "Card downloaded."); }
         catch (err) { status("chStatus", err.message); }
@@ -1207,11 +1204,11 @@ function videoSettingsHtml(cfg) {
       <button class="startervideo" type="button">Insert Wan 2.2 workflow</button> <button class="startervideoh3" type="button">Insert MiniMax H3 workflow</button> <label class="btnlike wfimp" title="Import a workflow saved from ComfyUI (Export API / Save (API Format)). The app puts its placeholders in for you.">📂 Import workflow file…<input type="file" class="wfimport" data-kind="video" accept=".json,application/json" hidden></label><span class="hint wfnote"></span>
       <label>AI for the ✨ draft button <small class="hint">(only used when you press ✨ Write a draft in the Animate window: the AI looks at the picture and writes a long prompt. Making a video never calls an AI by itself. Empty = the story's narrator)</small></label>
       <select data-f="video_script_model"><option value="">The story's narrator AI</option>${p.video_script_model ? `<option value="${esc(p.video_script_model)}" selected>${esc(p.video_script_model.replace("|", ": "))}</option>` : ""}</select>
-      <div class="grid2" style="grid-template-columns:2fr 1fr"><div><label>Video model <small class="hint">(a diffusion model in ComfyUI's models folder; empty = the one named in the workflow)</small></label>
+      <div class="grid2 g21"><div><label>Video model <small class="hint">(a diffusion model in ComfyUI's models folder; empty = the one named in the workflow)</small></label>
         <select data-f="video_model"><option value="">Use the one in the workflow</option>${p.video_model ? `<option value="${esc(p.video_model)}" selected>${esc(p.video_model)}</option>` : ""}</select></div><div class="vmnote hint" style="align-self:end"></div></div>
       <label>Video LoRAs <small class="hint">(applied to every video; one per line: name @ strength | trigger words. The trigger words are filled in when you press Add and are added to the motion prompt)</small></label>
       <textarea class="short" data-f="video_loras" rows="2" placeholder="none">${esc(p.video_loras || "")}</textarea>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin:2px 0 6px"><select class="vlorapick" style="max-width:320px"><option value="">(no LoRAs found in ComfyUI)</option></select><input class="vlorast" type="number" step="0.05" min="-2" max="2" value="1" style="width:80px" title="Strength: 0.6 to 1.0 is usual"><button class="vloraadd" type="button">Add</button></div>
+      <div class="actions left" style="margin:2px 0 6px"><select class="vlorapick" style="max-width:320px"><option value="">(no LoRAs found in ComfyUI)</option></select><input class="vlorast" type="number" step="0.05" min="-2" max="2" value="1" style="width:80px" title="Strength: 0.6 to 1.0 is usual"><button class="vloraadd" type="button">Add</button></div>
       <label>Motion strength: <b id="vmpctv">${esc(String(p.video_motion_pct || 70))}</b>% <small class="hint">(scales the motion LoRAs in the video workflow, those with “motion” or “boost” in the name; close-ups get a little less again. Lower it if faces drift or movement is too wild. The Animate box can override it per clip.)</small></label>
       <input type="range" data-f="video_motion_pct" min="20" max="120" step="5" value="${esc(String(p.video_motion_pct || 70))}" oninput="document.getElementById('vmpctv').textContent=this.value">
       <div class="hint">Use a model and LoRAs made for the same video model family (Wan 2.2, LTX…). With a two-stage Wan 2.2 workflow, picking a "high_noise" or "low_noise" file replaces only that stage. These apply app-wide to every 🎬 Animate.</div>
@@ -1227,7 +1224,7 @@ function videoSettingsHtml(cfg) {
         <label>Adult video model</label><select data-f="video_nsfw_model"><option value="">Same as the everyday one</option>${p.video_nsfw_model ? `<option value="${esc(p.video_nsfw_model)}" selected>${esc(p.video_nsfw_model)}</option>` : ""}</select>
         <label>Adult video LoRAs <small class="hint">(replace the everyday video LoRAs; one per line: name @ strength | trigger words, filled in when you press Add)</small></label>
         <textarea class="short" data-f="video_nsfw_loras" rows="2" placeholder="empty = the everyday ones">${esc(p.video_nsfw_loras || "")}</textarea>
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin:2px 0 6px"><select class="vnlorapick" style="max-width:320px"><option value="">(no LoRAs found in ComfyUI)</option></select><input class="vnlorast" type="number" step="0.05" min="-2" max="2" value="1" style="width:80px"><button class="vnloraadd" type="button">Add</button></div>
+        <div class="actions left" style="margin:2px 0 6px"><select class="vnlorapick" style="max-width:320px"><option value="">(no LoRAs found in ComfyUI)</option></select><input class="vnlorast" type="number" step="0.05" min="-2" max="2" value="1" style="width:80px"><button class="vnloraadd" type="button">Add</button></div>
     </div>` : ""}`;
 }
 function bindVideoSettings(cfg) {
@@ -1300,7 +1297,7 @@ function imgProvCard(p, i) {
   const comfy = p.type === "comfyui", oa = p.type === "openai";
   const nice = { gemini: "Gemini", xai: "Grok (xAI)", openai: "OpenAI", comfyui: "Local (ComfyUI)" }[p.id] || p.name;
   return `<details class="fold iprov" data-i="${i}" data-pid="${esc(p.id)}"><summary><b>${esc(nice)}</b> <small class="ipstat">${comfy ? "checking…" : p.has_key ? "key saved" : "needs a key"}</small></summary>
-    <div class="grid2" style="grid-template-columns:2fr 1fr"><div><label>Address</label><input data-f="base_url" value="${esc(p.base_url || "")}"></div>
+    <div class="grid2 g21"><div><label>Address</label><input data-f="base_url" value="${esc(p.base_url || "")}"></div>
       <div class="imodel"><label>${comfy ? "Checkpoint file" : "Model"}</label><input data-f="model" value="${esc(p.model || "")}" placeholder="${comfy ? "e.g. my-model.safetensors" : ""}"></div></div>
     <div class="hint imnote"></div>
     <label>Prompt style</label><select data-f="prompt_style">
@@ -1333,7 +1330,7 @@ function imgProvCard(p, i) {
         <label>Refine pass (second, enlarging pass)</label><select data-t="refine"><option value="">Use the workflow's</option><option value="off">Off (some anime checkpoints look sharper without it)</option></select>
         <label>LoRAs <small class="hint">(small add-on files from ComfyUI's loras folder that change the style or details of this checkpoint; one per line: name @ strength | trigger words. The trigger words are filled in when you press Add; the app puts them first in every picture prompt, because a LoRA often does nothing without them. Write "| none" if one needs none)</small></label>
         <textarea class="short" data-t="loras" rows="2" placeholder="none"></textarea>
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin:2px 0 6px"><select class="lorapick" style="max-width:320px"><option value="">(no LoRAs found in ComfyUI)</option></select><input class="lorast" type="number" step="0.05" min="-2" max="2" value="0.8" style="width:80px" title="Strength: 0.6 to 1.0 is usual"><button class="loraadd" type="button">Add</button></div>
+        <div class="actions left" style="margin:2px 0 6px"><select class="lorapick" style="max-width:320px"><option value="">(no LoRAs found in ComfyUI)</option></select><input class="lorast" type="number" step="0.05" min="-2" max="2" value="0.8" style="width:80px" title="Strength: 0.6 to 1.0 is usual"><button class="loraadd" type="button">Add</button></div>
         <div class="hint">Use a LoRA made for the same kind of model as this checkpoint (an SDXL LoRA with an SDXL checkpoint, a FLUX.2 LoRA with FLUX.2); a mismatched one does nothing or changes the picture oddly. Online picture makers (Gemini, OpenAI, Grok) do not take LoRAs.</div>
         <label>Extra words added to every picture</label><textarea class="short" data-t="extra_positive" rows="2" placeholder="${esc(p.extra_positive || "empty = none")}"></textarea>
         <label>Extra words to avoid</label><textarea class="short" data-t="extra_negative" rows="2" placeholder="${esc(p.extra_negative || "empty = none")}"></textarea>
@@ -1405,9 +1402,9 @@ function imageSettingsHtml(cfg) {
     <div class="hint">Which AI draws pictures is chosen at the top of this page (or with the picture drop-down at the top of the story). Online services need their own API key and bill separately from Claude; ComfyUI runs on your own computer for free.</div>
     <div class="grid2"><div class="field"><label>Reference pictures per scene</label><input id="imgRefs" type="number" min="0" max="8" value="${cfg.image_max_refs ?? 3}"><div class="hint">Saved portraits sent along so faces stay consistent.</div></div><div></div><div></div></div>
     <h3>Image categories</h3>
-    <div class="actions" style="justify-content:flex-start"><button id="imMoodTypes" type="button">🗂 Image categories…</button><span class="hint">Rename the categories (Expressions, Actions, Positions, Finishes, Other adult), add your own, and edit what each picture draws. Every category is also a batch set. Shows the exact prompt for each.</span></div>
+    <div class="actions left"><button id="imMoodTypes" type="button">🗂 Image categories…</button><span class="hint">Rename the categories (Expressions, Actions, Positions, Finishes, Other adult), add your own, and edit what each picture draws. Every category is also a batch set. Shows the exact prompt for each.</span></div>
     <h3>Pictures drawn for a new character</h3>
-    <div class="actions" style="justify-content:flex-start"><button id="imDrawSets" type="button">📋 Draw sets…</button><span class="hint">The Basic and Extended lists of pictures the app can draw after you pick a face for a new character.</span></div>
+    <div class="actions left"><button id="imDrawSets" type="button">📋 Draw sets…</button><span class="hint">The Basic and Extended lists of pictures the app can draw after you pick a face for a new character.</span></div>
     <h3>Picture services</h3>
     <div class="hint">Click a service to open its settings. The model you pick here is the same one chosen at the top of this page (changing either changes both). Model names change often: if one stops working, pick another from the list, then use Test.</div>
     <div id="iprovs">${[...provs.keys()].sort((x, y) => { const o = ["gemini", "xai", "openai", "comfyui"], f = (k) => { const n = o.indexOf(provs[k].id); return n < 0 ? 9 : n; }; return f(x) - f(y); }).map((i) => imgProvCard(provs[i], i)).join("")}</div>
@@ -1415,14 +1412,14 @@ function imageSettingsHtml(cfg) {
     <label class="chk top"><input type="checkbox" id="imgBgOn" ${(cfg.image_bg || {}).on ? "checked" : ""}><span><b>Use a separate picture maker for backgrounds and places</b><span class="hint">Scene backdrops and the fixed Places pictures are drawn by a different local model than your characters, for example FLUX.2 klein, which draws scenery well. It runs on the same ComfyUI as the local picture maker below. Characters, scene pictures and covers keep using the picture maker you chose. Off by default.</span></span></label>
     <div id="imgBgBox" class="${(cfg.image_bg || {}).on ? "" : "hidden"}">
       <label>Diffusion model <small class="hint">(a file in ComfyUI's diffusion_models folder)</small></label>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><select id="imgBgModel" style="min-width:260px"><option value="${esc((cfg.image_bg || {}).model || "flux-2-klein-4b-fp8.safetensors")}">${esc((cfg.image_bg || {}).model || "flux-2-klein-4b-fp8.safetensors")}</option></select><span class="hint" id="imgBgNote"></span></div>
+      <div class="actions left"><select id="imgBgModel" style="min-width:260px"><option value="${esc((cfg.image_bg || {}).model || "flux-2-klein-4b-fp8.safetensors")}">${esc((cfg.image_bg || {}).model || "flux-2-klein-4b-fp8.safetensors")}</option></select><span class="hint" id="imgBgNote"></span></div>
       <label>Workflow <small class="hint">(ComfyUI "Save (API Format)" JSON with {{prompt}} {{seed}} {{width}} {{height}} {{model}}. filled in for you when you pick a model: FLUX.2, Chroma, Qwen-Image or a checkpoint. Empty = the built-in one for the chosen model)</small></label>
       <textarea class="short" id="imgBgFlow" rows="4" placeholder="Empty = the built-in workflow for the chosen model">${esc((cfg.image_bg || {}).workflow || "")}</textarea>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="imgBgStarter" type="button">Reset to the built-in workflow for this model</button><button id="imgBgTest" type="button">Test: draw a small backdrop</button></div>
+      <div class="actions left"><button id="imgBgStarter" type="button">Reset to the built-in workflow for this model</button><button id="imgBgTest" type="button">Test: draw a small backdrop</button></div>
       <div id="imgBgOut"></div>
     </div>
     ${typeof story === "undefined" || !story || story.nsfw ? `<h3>Adult (NSFW) pictures${typeof story !== "undefined" && story ? " for this story" : " (the default for new stories)"}</h3>
-    <label class="chk top"><input type="checkbox" id="imgNsOn" ${nsNow(cfg).on ? "checked" : ""}><span><b>Use a different picture maker for explicit pictures</b><span class="hint">Shown because this story has adult content on (📝 Story → ⚙ Writing &amp; panel → Content). Used only in stories with adult content on, and only for pictures that are explicit (a scene or picture type that mentions nudity or sex). Everything else keeps using your normal picture makers. Off by default.</span></span></label>
+    <label class="chk top"><input type="checkbox" id="imgNsOn" ${nsNow(cfg).on ? "checked" : ""}><span><b>Use a different picture maker for explicit pictures</b><span class="hint">Shown because this story has adult content on (📝 Story → ⚙ Story settings → Content). Used only in stories with adult content on, and only for pictures that are explicit (a scene or picture type that mentions nudity or sex). Everything else keeps using your normal picture makers. Off by default.</span></span></label>
     <div id="imgNsBox" class="${nsNow(cfg).on ? "" : "hidden"}">
       <label>Picture maker for explicit pictures</label>
       <select id="imgNsMaker" style="min-width:260px">${nsNow(cfg).maker ? `<option value="${esc(nsNow(cfg).maker)}">${esc(nsNow(cfg).maker.replace("|", ": "))}</option>` : '<option value="">Loading…</option>'}</select>
@@ -1445,18 +1442,18 @@ function imageSettingsHtml(cfg) {
         </div>
         <label>Art style <small class="hint">(empty = match the story's art style; type a style to draw this model's explicit pictures in it instead; the face still follows Normal 1)</small></label><input data-n="style_override" placeholder="e.g. illustration, digital art, clean lines, soft shading">
         <label>LoRAs <small class="hint">(from ComfyUI's loras folder, for this model's explicit pictures only: one per line, name @ strength | trigger words. The trigger words are filled in when you press Add. Empty = none)</small></label><textarea class="short" data-n="loras" rows="2" placeholder="e.g. my-lora.safetensors @ 0.35"></textarea>
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin:2px 0 6px"><select id="imgNsLoraPick" style="max-width:320px"><option value="">(no LoRAs found in ComfyUI)</option></select><input id="imgNsLoraSt" type="number" step="0.05" min="-2" max="2" value="0.8" style="width:80px" title="Strength: 0.6 to 1.0 is usual"><button type="button" id="imgNsLoraAdd">Add</button></div>
+        <div class="actions left" style="margin:2px 0 6px"><select id="imgNsLoraPick" style="max-width:320px"><option value="">(no LoRAs found in ComfyUI)</option></select><input id="imgNsLoraSt" type="number" step="0.05" min="-2" max="2" value="0.8" style="width:80px" title="Strength: 0.6 to 1.0 is usual"><button type="button" id="imgNsLoraAdd">Add</button></div>
         <div class="hint">Sorted by the model chosen above: ★ tested here first, then ones made for the same kind of model.</div>
         <label>Extra words (style)</label><input data-n="extra_positive" placeholder="e.g. semi-realistic, painterly, soft shading">
         <label>Extra negative words</label><input data-n="extra_negative" placeholder="e.g. chibi, flat color, 3d">
-        <div class="actions" style="justify-content:flex-start"><button type="button" id="imgNsTuneReset">Reset this model's explicit settings</button></div>
+        <div class="actions left"><button type="button" id="imgNsTuneReset">Reset this model's explicit settings</button></div>
       </details>
 
       <label>Extra words added to its prompts <small class="hint">(empty = the app's choice for that model, shown faded)</small></label>
       <input id="imgNsWords" value="${esc(nsNow(cfg).words || "")}" placeholder="nsfw, explicit, uncensored, nude">
       <label>Picture types and words that count as explicit <small class="hint">(comma separated, whole words or phrases; a short core list such as nude, naked and sex always counts)</small></label>
       <textarea class="short" id="imgNsTypes" rows="4" placeholder="Loading the built-in list…">${esc(nsNow(cfg).types || "")}</textarea>
-      <div class="actions" style="justify-content:flex-start"><button type="button" id="imgNsTypesReset">Restore the built-in list</button></div>
+      <div class="actions left"><button type="button" id="imgNsTypesReset">Restore the built-in list</button></div>
       <div class="hint" id="imgNsNote"></div>
     </div>` : ""}`;
 }
@@ -1581,7 +1578,7 @@ function bindImageSettings(cfg, picker) {
       const v = $("imgNsMaker").value, m = v.split("|")[1] || "", f = modelFamily(m);
       $("imgNsWords").placeholder = /flux[._ -]?2/i.test(m) || !v.startsWith("comfyui") ? "Explicit, uncensored adult image: nudity and sexual content shown openly, adults only." : /pony/i.test(m) ? "rating_explicit, nsfw, explicit, uncensored, nude" : f === "anime" ? "nsfw, explicit, uncensored, nude" : "Explicit, uncensored adult image: nudity and sexual content shown openly, adults only.";
       const opts = [...$("imgNsMaker").options].map((o) => o.value), pony = opts.find((x) => /pony/i.test(x));
-      $("imgNsNote").innerHTML = /flux[._ -]?2/i.test(m) ? `<span style="color:var(--danger)">⚠ FLUX.2 klein is trained to avoid nudity: it softens or covers explicit content whatever the prompt says.</span> ${pony ? `Choose <b>${esc(pony.split("|")[1])}</b> (recommended) instead.` : "Choose an SDXL checkpoint trained on adult content instead (a Pony or Illustrious model)."}`
+      $("imgNsNote").innerHTML = /flux[._ -]?2/i.test(m) ? `<span class="bad">⚠ FLUX.2 klein is trained to avoid nudity: it softens or covers explicit content whatever the prompt says.</span> ${pony ? `Choose <b>${esc(pony.split("|")[1])}</b> (recommended) instead.` : "Choose an SDXL checkpoint trained on adult content instead (a Pony or Illustrious model)."}`
         : !v.startsWith("comfyui") && v ? "Online picture services usually refuse explicit pictures; a local checkpoint trained on adult content works best."
         : /pony/i.test(m) ? "Good choice: Pony models are trained on adult content and get their own score and rating tags automatically." : v ? "Tip: a checkpoint trained on adult content (Pony, Illustrious) follows explicit prompts best." : "";
     };
@@ -1823,13 +1820,13 @@ async function showArtDialog(opts = {}) {
       ${c.sample ? `<div class="hint">e.g. ${esc(c.sample)}</div>` : ""}</div>
     <label>How they look (edit freely; this is what the artist is told)</label>
     <textarea class="short aDesc" rows="3" placeholder="age, hair, eyes, build, clothing, distinctive features…">${esc(c.appearance || "")}</textarea>
-    <div class="actions" style="justify-content:flex-start;margin:4px 0 0"><button class="aDescribe" title="Have the text model write this from what the story says about them">Suggest from the story</button><button class="aInvent" title="The story says little or nothing about how they look: make a look up that fits the story">🎲 Make one up</button></div>
+    <div class="actions left" style="margin:4px 0 0"><button class="aDescribe" title="Have the text model write this from what the story says about them">Suggest from the story</button><button class="aInvent" title="The story says little or nothing about how they look: make a look up that fits the story">🎲 Make one up</button></div>
     <label>Notes for this drawing (optional, e.g. “glasses, scar over the left eye, darker hair”)</label><input class="aNotes">
     <div class="actions"><button class="aSkip">Not now</button><button class="aNever danger" title="Never ask about this character again">Never</button><button class="primary aDraw">Draw 4 options</button></div>
     <div class="aStatus hint"></div><div class="aResult"></div></div>`;
   modal(`<h2>${opts.only ? `Pictures for ${esc(opts.only)}` : "Art for new characters"}</h2>
     <p class="hint">Edit the description to match what you have in mind, add notes, and the app draws four options to choose from. Not what you wanted? Change the text and draw again. Nothing is saved to the character until you pick one.</p>
-    ${(story.art || {}).direction ? "" : styleSelectHtml("artDlgDir", "no art style is set for this story yet: pick one so every character matches") + '<textarea class="short" id="artDlgDir" rows="2" placeholder="Art direction (filled in when you pick a style)"></textarea><div class="actions" style="justify-content:flex-start"><button id="artDlgSave">Use this style</button><span class="hint" id="artDlgNote"></span></div>'}
+    ${(story.art || {}).direction ? "" : styleSelectHtml("artDlgDir", "no art style is set for this story yet: pick one so every character matches") + '<textarea class="short" id="artDlgDir" rows="2" placeholder="Art direction (filled in when you pick a style)"></textarea><div class="actions left"><button id="artDlgSave">Use this style</button><span class="hint" id="artDlgNote"></span></div>'}
     <div id="artCards">${items.map(card).join("") || '<p class="hint">Every named character already has art.</p>'}</div>
     <div class="actions"><button id="mClose">Close</button></div>`);
   const sv = document.getElementById("artDlgSave");
@@ -1852,7 +1849,7 @@ async function showArtDialog(opts = {}) {
     const urls = cands[name] || [];
     el.querySelector(".aResult").innerHTML = urls.length ? `<div class="gallery">${urls.map((u) => `<figure><img loading="lazy" src="${thumbUrl(u, 480)}" alt=""><figcaption><button class="aUse primary" data-url="${esc(u)}">Use this one</button></figcaption></figure>`).join("")}</div>
       <label>After you pick one, also draw</label><select class="aSet"><option value="none">No more pictures (just this one)</option><option value="basic" ${(story.art || {}).extended_moods ? "" : "selected"}>The basic set</option><option value="extended" ${(story.art || {}).extended_moods ? "selected" : ""}>The extended set</option>${categorySetOptions("All: ")}<option value="match">The images my other characters have</option></select>
-      <div class="actions" style="justify-content:flex-start"><button class="aMore">Draw 4 more options</button></div>` : "";
+      <div class="actions left"><button class="aMore">Draw 4 more options</button></div>` : "";
   };
 
   const draw = async (el) => {
@@ -1938,7 +1935,7 @@ function showEndings() {
   const ends = story.endings || [], t = story.target_ending ?? -1;
   modal(`<h2>🏁 Possible endings</h2><p class="hint">⚠ Spoilers. These are the author's notes for how the story could end. The narrator may drift toward one when your choices lead there, and never reveals them. You can also ask the story to work toward one.</p>
     ${ends.map((e, i) => `<details class="fold"><summary>${i === t ? "🏁 " : ""}${esc(e.title || "Ending " + (i + 1))}${i === t ? " <small class=\"muted\">(the story is working toward this)</small>" : ""}</summary><div class="hint">${esc(e.text)}</div>
-      <div class="actions" style="justify-content:flex-start">${i === t ? `<button data-end="-1">Stop steering toward it</button>` : `<button class="primary" data-end="${i}">Work toward this ending</button>`}</div></details>`).join("") || '<p class="hint">This story has no listed endings.</p>'}
+      <div class="actions left">${i === t ? `<button data-end="-1">Stop steering toward it</button>` : `<button class="primary" data-end="${i}">Work toward this ending</button>`}</div></details>`).join("") || '<p class="hint">This story has no listed endings.</p>'}
     <div class="actions"><button id="mClose">Close</button></div>`);
   $("mClose").onclick = closeModal;
   document.querySelectorAll("[data-end]").forEach((b) => b.onclick = async () => { story = await api(`/stories/${story.id}/target-ending`, { method: "PUT", body: { index: +b.dataset.end } }); showEndings(); });
@@ -1955,7 +1952,7 @@ function showPlaces(nav = {}) {   // nav.back: where to go when closed (the Art 
     ${p.url ? `<img class="plthumb" src="${thumbUrl(p.url, 480)}" alt="">` : ""}
     <label>What it looks like <small class="hint">(what the artist is told; the narrator also sees this)</small></label>
     <textarea class="short plDesc" rows="2" maxlength="500" placeholder="e.g. A cold white pod room with a reclined link chair, ceiling arrays and a glass observation window.">${esc(p.description || "")}</textarea>
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button class="primary plDraw">Draw 4 options</button><label class="btnlike">Upload…<input type="file" class="plUp" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label></div>
+    <div class="actions left"><button class="primary plDraw">Draw 4 options</button><label class="btnlike">Upload…<input type="file" class="plUp" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label></div>
     <div class="aStatus hint plStatus"></div><div class="plOpts"></div></div>`;
   const draw = () => {
     $("plList").innerHTML = places.map(card).join("") || '<p class="hint">No places yet. Add the rooms the story keeps returning to.</p>';
@@ -1963,7 +1960,7 @@ function showPlaces(nav = {}) {   // nav.back: where to go when closed (the Art 
   modal(`<h2>📍 Places</h2>
     <p class="hint">Fixed pictures of rooms and locations the story returns to often (a lab, an office, a cafeteria, bunks). Once a place has a picture, the narrator is told about it and shows it with a tag when a scene starts there, instead of drawing a new picture each time. Pictures show the place only, with nobody in it, in your story's art style. Places without a picture are not mentioned to the narrator.</p>
     <div id="plList"></div>
-    <div class="actions" style="justify-content:flex-start"><button id="plAdd">＋ Add a place</button></div>
+    <div class="actions left"><button id="plAdd">＋ Add a place</button></div>
     <div class="aStatus hint" id="plNote"></div>
     <div class="actions"><button id="mClose">Close</button></div>`);
   draw();
@@ -1979,7 +1976,7 @@ function showPlaces(nav = {}) {   // nav.back: where to go when closed (the Art 
     const el = document.querySelector(`.plcard[data-i="${i}"] .plOpts`); if (!el) return;
     const urls = opts[name] || [];
     el.innerHTML = urls.length ? `<div class="gallery">${urls.map((u) => `<figure><img loading="lazy" src="${thumbUrl(u, 480)}" alt=""><figcaption><button class="primary plUse" data-url="${esc(u)}">Use this one</button></figcaption></figure>`).join("")}</div>
-      <div class="actions" style="justify-content:flex-start"><button class="plMore">Draw 4 more</button></div>` : "";
+      <div class="actions left"><button class="plMore">Draw 4 more</button></div>` : "";
   };
   const drawOpts = async (el, fresh) => {
     const status = el.querySelector(".plStatus"); gather();
@@ -2042,7 +2039,7 @@ async function sheetFill(slug, back) {
     <label>Which boxes?</label><select id="sfMode"><option value="empty">Only the empty boxes (keep what I wrote)</option><option value="all">Every box (suggest a change for everything)</option></select>
     <label class="chk"><input type="checkbox" id="sfEvents"> Also rebuild ${esc(c.name)}'s key-event log (one more call; your own entries are kept)</label>
     <div class="hint" id="sfMsg"></div>
-    <div class="actions"><button id="sfBack">Cancel</button><span style="flex:1"></span><button class="primary" id="sfGo">Read the story and suggest</button></div>`);
+    <div class="actions"><button id="sfBack">Cancel</button><span class="grow"></span><button class="primary" id="sfGo">Read the story and suggest</button></div>`);
   $("sfBack").onclick = back;
   if (info.too_early) $("sfGo").disabled = true;
   if ($("sfSure")) $("sfSure").onchange = () => { $("sfGo").disabled = !$("sfSure").checked; };
@@ -2057,7 +2054,7 @@ async function sheetFill(slug, back) {
           ${rows > 1 ? `<textarea class="short" data-sv="${k}" rows="${rows}" ${sug ? "" : "disabled"}>${esc(sug)}</textarea>` : `<input data-sv="${k}" value="${esc(sug)}" ${sug ? "" : "disabled"}>`}
           <div class="hint">${now ? "Now: " + esc(oneLine(now, 240)) : "Now: empty"}${sug ? "" : " · the story does not say enough"}</div></div>`;
       }).join("")}
-      <div class="hint" id="sfMsg2"></div><div class="actions"><button id="sfBack2">Cancel</button><span style="flex:1"></span><button class="primary" id="sfApply">Apply the ticked boxes</button></div>`);
+      <div class="hint" id="sfMsg2"></div><div class="actions"><button id="sfBack2">Cancel</button><span class="grow"></span><button class="primary" id="sfApply">Apply the ticked boxes</button></div>`);
     $("sfBack2").onclick = back;
     $("sfApply").onclick = async (e2) => {
       const edit = { name: c.name, appearance: c.appearance || "", slug };
@@ -2079,7 +2076,7 @@ async function sheetFill(slug, back) {
 async function labelMoodsDialog(slugs, done) {
   const back = () => (done ? done() : closeModal());
   modal(`<h2>🏷 Name expressions</h2><p class="hint">Reading each picture with the story's helper model (⚙ Settings → AI models → Recaps &amp; helpers; it must be able to see pictures: Claude, Gemini, ChatGPT or Grok). Only pictures with a generic name (normal 2, default…) are read; each character's first <b>normal</b> picture, adult pictures and action shots are left alone.</p>
-    <div id="lbOut" class="hint">Starting…</div><div class="actions"><button id="lbCancel">Close</button><span style="flex:1"></span><button id="lbAll" class="hidden" title="Read every ordinary picture of these characters, not only the generically named ones">Read all pictures instead</button></div>`);
+    <div id="lbOut" class="hint">Starting…</div><div class="actions"><button id="lbCancel">Close</button><span class="grow"></span><button id="lbAll" class="hidden" title="Read every ordinary picture of these characters, not only the generically named ones">Read all pictures instead</button></div>`);
   $("lbCancel").onclick = back;
   const run = async (everything) => {
     const out = $("lbOut"); out.textContent = "Starting…";
@@ -2093,7 +2090,7 @@ async function labelMoodsDialog(slugs, done) {
       out.innerHTML = `<div style="max-height:52vh;overflow:auto">${items.map((it, i) => `<div class="lbrow" data-i="${i}" style="display:flex;gap:8px;align-items:center;margin:4px 0"><input type="checkbox" class="lbOn" ${it.label && it.label !== "normal" ? "checked" : ""}>
         <img src="${thumbUrl(it.url, 96)}" style="width:48px;height:48px;object-fit:cover;border-radius:6px" alt=""><span style="flex:1;min-width:0"><b>${esc(it.name)}</b> <small class="hint">${esc(it.mood)}</small></span>
         <select class="lbSel"><option value="">(keep the name)</option>${names.map((n) => `<option value="${esc(n)}" ${n === it.label ? "selected" : ""}>${esc(n)}</option>`).join("")}</select></div>`).join("")}</div>
-        <div class="actions"><span style="flex:1"></span><button class="primary" id="lbApply">Rename the ticked pictures</button></div><div class="hint" id="lbMsg"></div>`;
+        <div class="actions"><span class="grow"></span><button class="primary" id="lbApply">Rename the ticked pictures</button></div><div class="hint" id="lbMsg"></div>`;
       $("lbApply").onclick = async (e) => {
         const renames = [...out.querySelectorAll(".lbrow")].filter((r) => r.querySelector(".lbOn").checked && r.querySelector(".lbSel").value).map((r) => { const it = items[+r.dataset.i]; return { slug: it.slug, mood: it.mood, to: r.querySelector(".lbSel").value }; });
         e.target.disabled = true;

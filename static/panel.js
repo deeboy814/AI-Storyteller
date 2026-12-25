@@ -61,8 +61,9 @@ function panelSidebarHtml() {
       }
       if (f.custom && f.kind === "text" && String(v).includes(" | ")) return `<div class="kv${mark(c)}"><small>${esc(f.label)}</small>${String(v).split(" | ").map((x) => `<div>• ${esc(x)}</div>`).join("")}</div>`;
       const nxt = f.levels && f.levels.length ? nextLevelAt(f.levels, v, f.max_level) : null;
-      const spendBtns = spendIds.has(f.id) ? ` <span class="spendbtns">${pendingOf(f.id) > 0 ? `<button class="spend" data-id="${esc(f.id)}" data-n="-1" title="Take back a point you just spent">−</button>` : ""}${pointsNow > 0 && !(pf.spend_cap && Number(v) >= pf.spend_cap) ? `<button class="spend" data-id="${esc(f.id)}" data-n="1" title="Spend a point on ${esc(f.label)}">+</button>` : ""}</span>` : "";
-      return `<div class="kv${mark(c)}"><small>${esc(f.label)}</small> ${esc(String(v))}${nxt ? ` <span class="muted">/ ${nxt}</span>` : ""}${f.kind === "number" && f.unit ? " " + esc(f.unit) : ""}${spendBtns}</div>`;
+      // both buttons always take their place (hidden when they can't be used), so nothing in the row moves when a point is spent or taken back
+      const spendBtns = spendIds.has(f.id) ? ` <span class="spendbtns"><button class="spend${pendingOf(f.id) > 0 ? "" : " ghost"}" data-id="${esc(f.id)}" data-n="-1" title="Take back a point you just spent">−</button><button class="spend${pointsNow > 0 && !(pf.spend_cap && Number(v) >= pf.spend_cap) ? "" : " ghost"}" data-id="${esc(f.id)}" data-n="1" title="Spend a point on ${esc(f.label)}">+</button></span>` : "";
+      return `<div class="kv${mark(c)}"><small>${esc(f.label)}</small> ${spendIds.has(f.id) || f === pf ? `<span class="ptsnum">${esc(String(v))}</span>` : esc(String(v))}${nxt ? ` <span class="muted">/ ${nxt}</span>` : ""}${f.kind === "number" && f.unit ? " " + esc(f.unit) : ""}${spendBtns}</div>`;
     }).join("");
   let info = "", rel = "", castH = "", qh = "", qn = 0, artN = 0;
   const clk = tr._clock && Number.isFinite(tr._clock.min) ? tr._clock.min : null;
@@ -154,7 +155,7 @@ function bindPanel(el) {   // tab clicks, minimize, quest rows (called after the
   const ye = el.querySelector(".youedit"); if (ye) ye.onclick = () => showPlayer();
   const pe = el.querySelector(".pedit"); if (pe) pe.onclick = () => showTrackerValues();
   const m = el.querySelector(".pmin"); if (m) m.onclick = () => { panelMin = !panelMin; keep("panelMin", panelMin ? "1" : "0"); renderSidebar(); };
-  el.querySelectorAll(".spend").forEach((b) => b.onclick = () => spendPoint(b.dataset.id, +b.dataset.n));
+  el.querySelectorAll(".spend:not(.ghost)").forEach((b) => b.onclick = () => spendPoint(b.dataset.id, +b.dataset.n));
   const cp = el.querySelector(".clockpill"); if (cp) cp.onclick = async () => { const t = prompt("Set the in-world time and/or day (for example 14:30, Tuesday, or Tuesday 2:30 pm):"); if (!t) return; try { const r = await api(`/stories/${story.id}/clock/set`, { method: "POST", body: { time: t } }); story = r.story; renderSidebar(); } catch (e) { alert(e.message); } };
   const po = el.querySelector(".ptsopen"); if (po) po.onclick = () => showPoints();
   if (typeof invBind === "function") invBind(el);
@@ -226,7 +227,7 @@ function trackerEditor(el, initial, ctx) {
           ${k === "pair" ? `<span class="hint">Put each character's partner's name here. The side panel shows 💞 when both name each other, and the narrator is told which pairs are mutual.</span>` : ""}
           <label class="chk" title="The narrator reads and updates it every reply, but the side panel never shows it to you"><input type="checkbox" data-k="hidden" ${f.hidden ? "checked" : ""}> narrator-only (hidden from the panel)</label>
           <input data-k="note" class="tnote" maxlength="350" placeholder="What it means / what changes it (helps the AI)" value="${esc(f.note || "")}"></div><div class="hint tmsg"></div></div>`;
-      }).join("") + `<div class="actions" style="justify-content:flex-start"><button class="tadd">＋ Add a tracker</button></div>`;
+      }).join("") + `<div class="actions left"><button class="tadd">＋ Add a tracker</button></div>`;
     el.querySelectorAll(".trow").forEach((r, i) => {
       r.querySelector('[data-k="kind"]').onchange = () => { sync(); draw(); };
       r.querySelector(".tdel").onclick = () => { sync(); list.splice(i, 1); draw(); };
@@ -321,18 +322,18 @@ function fillPoints(p) {
   const box = $("ptsList"); if (!box) return;
   $("ptsLeft").textContent = `${p.points} ${p.label.toLowerCase()} left`;
   box.innerHTML = p.targets.map((t) => `<div class="ptsrow"><span class="ptsname">${esc(t.label)}</span><button data-id="${esc(t.id)}" data-n="-1" ${t.pending > 0 ? "" : "disabled"} title="Take back a point you just spent">−</button><b class="ptsval">${t.value}</b>
-    <button data-id="${esc(t.id)}" data-n="1" ${p.points > 0 && !(p.cap && t.value >= p.cap) ? "" : "disabled"} title="Spend a point on ${esc(t.label)}">+</button>${t.pending ? `<small class="hint"> +${t.pending} now</small>` : ""}</div>`).join("");
+    <button data-id="${esc(t.id)}" data-n="1" ${p.points > 0 && !(p.cap && t.value >= p.cap) ? "" : "disabled"} title="Spend a point on ${esc(t.label)}">+</button><small class="hint ptsnow">${t.pending ? `+${t.pending} now` : ""}</small></div>`).join("");
   box.querySelectorAll("button").forEach((b) => b.onclick = () => spendPoint(b.dataset.id, +b.dataset.n));
 }
 async function showPoints() {
   if (!story) return;
   let p; try { p = await api(`/stories/${story.id}/points`); story = await api("/stories/" + story.id); renderSidebar(); } catch (e) { alert(e.message); return; }
-  if (!p.on) { alert("This story has no points to spend. Set up a Points tracker with a “spend points on” list under the story's ⚙ Writing & panel tab → Side panel."); return; }
+  if (!p.on) { alert("This story has no points to spend. Set up a Points tracker with a “spend points on” list under 📝 Story → ⚙ Story settings → Side panel."); return; }
   modal(`<h2>⭐ Spend your ${esc(p.label.toLowerCase())}</h2>
     <p class="hint">Spend them on the stats and skills below. The narrator is told the final numbers with your next move and cannot assign points itself. You can take back points you spent since your last move.${p.cap ? ` A stat cannot go above ${p.cap} this way.` : ""}</p>
     <div class="ptsleft" id="ptsLeft"></div><div id="ptsList"></div>
-    <div class="trow"><b>＋ A skill</b> <small class="hint">(for example one your class gives)</small><div class="actions" style="justify-content:flex-start"><input id="ptsSkill" maxlength="30" placeholder="Skill name, e.g. Brace"><button id="ptsAddSkill">Add the skill</button></div><div class="hint" id="ptsMsg"></div></div>
-    <div class="actions"><span style="flex:1"></span><button class="primary" id="ptsDone">Done</button></div>`);
+    <div class="trow"><b>＋ A skill</b> <small class="hint">(for example one your class gives)</small><div class="actions left"><input id="ptsSkill" maxlength="30" placeholder="Skill name, e.g. Brace"><button id="ptsAddSkill">Add the skill</button></div><div class="hint" id="ptsMsg"></div></div>
+    <div class="actions"><span class="grow"></span><button class="primary" id="ptsDone">Done</button></div>`);
   fillPoints(p);
   $("ptsDone").onclick = () => { try { localStorage.setItem("pointsAsked:" + story.id, "1"); } catch (e) { /* not saved */ } closeModal(); };
   $("ptsAddSkill").onclick = async () => {
@@ -350,7 +351,7 @@ async function maybeAskPoints() {
 }
 
 
-// ---- hand-edit the side panel's values (only when the story's "Let me edit the side panel" is on; the story's ⚙ Writing & panel tab → Side panel)
+// ---- hand-edit the side panel's values (only when the story's "Let me edit the side panel" is on; 📝 Story → ⚙ Story settings → Side panel)
 function showTrackerValues() {
   const tr = story.tracker || {}, F = activeFields().filter((f) => ["text", "number", "slider", "status", "pair"].includes(f.kind) && !f.hidden && !f.counts && !f.levels);
   const cur = (sec, k, n) => (n ? ((tr.chars || {})[n] || {})[k] : (tr[sec] || {})[k]);
@@ -363,9 +364,9 @@ function showTrackerValues() {
   const sect = (sec, title) => { const fs = F.filter((f) => f.id.startsWith(sec + ".")); return fs.length ? `<h3>${title}</h3>${fs.map((f) => `<div class="field"><label>${esc(f.label)}</label>${input(f, cur(sec, f.id.split(".")[1]), `data-s="${sec}" data-k="${f.id.split(".")[1]}"`)}</div>`).join("")}` : ""; };
   const cf = F.filter((f) => f.id.startsWith("chars.")), names = Object.keys(tr.chars || {});
   const charBlock = (n) => `<div class="tvchar" data-n="${esc(n)}"><div class="row"><b>${esc(n)}</b> <button class="x tvdel" title="Remove ${esc(n)} from the panel">×</button></div>${cf.map((f) => `<div class="field"><label>${esc(f.label)}</label>${input(f, cur("chars", f.id.split(".")[1], n), `data-s="chars" data-n="${esc(n)}" data-k="${f.id.split(".")[1]}"`)}</div>`).join("")}</div>`;
-  modal(`<h2>Edit the side panel</h2><p class="hint">Change any value, or empty it to clear it. Your edits stick: the narrator is told about them and an old value it repeats from earlier replies is ignored (it still changes them when the story really does). Quests and the app's own counters are not editable here.</p>
+  modal(`<h2>✎ Edit the side panel</h2><p class="hint">Change any value, or empty it to clear it. Your edits stick: the narrator is told about them and an old value it repeats from earlier replies is ignored (it still changes them when the story really does). Quests and the app's own counters are not editable here.</p>
     <div class="stpane">${sect("scene", "Scene")}${sect("me", "You")}
-    ${cf.length ? `<h3>Characters</h3><div id="tvChars">${names.map(charBlock).join("")}</div><div class="actions" style="justify-content:flex-start"><input id="tvNew" placeholder="Add a character by name" style="max-width:240px"><button id="tvAdd">＋ Add</button></div>` : ""}
+    ${cf.length ? `<h3>Characters</h3><div id="tvChars">${names.map(charBlock).join("")}</div><div class="actions left"><input id="tvNew" placeholder="Add a character by name" style="max-width:240px"><button id="tvAdd">＋ Add</button></div>` : ""}
     <div id="tvMsg" class="hint"></div></div>
     <div class="actions sticky"><button id="mClose">Cancel</button><button class="primary" id="mGo">Save changes</button></div>`);
   $("modalCard").classList.add("tall");

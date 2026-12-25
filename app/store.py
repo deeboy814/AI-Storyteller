@@ -54,6 +54,8 @@ DEFAULT_CONFIG = {
     "ui_text": "",              # appearance: text colour
     "image_nsfw": {"on": False, "maker": "", "words": "", "types": "", "face": 0.85},   # a different picture maker for explicit pictures in adult stories ("provider|model"), plus its extra prompt words
     "image_bg": {"on": False, "model": "flux-2-klein-4b-fp8.safetensors", "workflow": ""},   # a separate (local, ComfyUI) picture maker for backgrounds and places, e.g. FLUX.2 klein
+    "ui_size": 100,             # story text size in percent (the reading area only)
+    "ui_font": "",              # story text font: "" = book (serif), "sans" = plain
     "ui_twotone": False,        # two-tone story text: dimmer narration, bright dialogue
     "ui_narr_dim": 38,          # how much the narration is dimmed in two-tone mode (percent toward the background)
     "ui_backdrop": False,       # show the story's generated backdrop on the sides of the screen
@@ -104,6 +106,7 @@ DEFAULT_CONFIG = {
     "keep_warm": False,        # re-send the story shortly before the Claude cache expires, so it stays cached while you are away
     "keep_warm_hours": 2,      # ...but stop this many hours after your last real turn
     "local_mode": False,       # one switch for local-only play: context guard, JSON-forced helpers, steadier sampling, one helper at a time
+    "ctx_auto": True,          # local models: use the context size measured for each model on this computer (localai.py); off = always num_ctx
     "local_layout": "layered", # Ollama narrator with local mode on: "layered" (the compact layered prompt, see layered.py) or "classic" (the usual prompt)
     "memory_pick": "ai",       # layered prompt: the helper AI picks the 3 long-term memories ("ai") or they are matched by words ("words", no extra call)
     "keep_alive": "30m",       # how long Ollama keeps the model + its KV cache loaded between turns
@@ -164,6 +167,37 @@ def public_config(cfg: dict) -> dict:
     return out
 
 
+# ---------- a story's own settings ----------
+# App-wide settings one story may set differently (📝 Story → ⚙ Story settings). A story keeps only what it changes, in story["prefs"];
+# everything else follows the app's own setting, also when that changes later.
+_PREF_CHOICES = {"claude_effort": ("low", "medium", "high"), "events_mode": ("every", "off"), "char_memory_size": ("small", "medium", "large"), "ui_font": ("serif", "sans")}
+_PREF_NUMBERS = {"temperature": (0.0, 2.0), "max_tokens": (256, 64000), "summarize_when": (6, 400), "keep_recent": (2, 200), "ui_size": (70, 180)}
+_PREF_SWITCHES = ("claude_thinking", "ui_twotone", "ui_backdrop")
+_PREF_COLOURS = ("ui_bg", "ui_text")
+
+
+def clean_prefs(raw) -> dict:
+    """Only known settings with valid values; anything else (also None and "") means "the same as the app"."""
+    out = {}
+    for k, v in (raw if isinstance(raw, dict) else {}).items():
+        if k in _PREF_CHOICES and v in _PREF_CHOICES[k]:
+            out[k] = v
+        elif k in _PREF_NUMBERS and isinstance(v, (int, float)) and not isinstance(v, bool) and v == v:
+            lo, hi = _PREF_NUMBERS[k]
+            out[k] = round(max(lo, min(hi, v)), 2) if k == "temperature" else int(max(lo, min(hi, v)))
+        elif k in _PREF_SWITCHES and isinstance(v, bool):
+            out[k] = v
+        elif k in _PREF_COLOURS and isinstance(v, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", v.strip()):
+            out[k] = v.strip()
+    return out
+
+
+def story_config(cfg: dict, story: dict | None) -> dict:
+    """The app's settings with this story's own on top. For reading only: never pass the result to save_config."""
+    own = clean_prefs((story or {}).get("prefs"))
+    return {**cfg, **own} if own else cfg
+
+
 # ---------- stories ----------
 def _path(sid: str) -> Path:
     if not re.fullmatch(r"[a-z0-9]+", sid):
@@ -218,6 +252,7 @@ STORY_DEFAULTS = {
     "sidebar": tracker.default_sidebar(), "tracker": tracker.blank(),
     "avatar_id": "",
     "nsfw": False,
+    "prefs": {},                # this story's own values for app-wide settings (see clean_prefs)
     "pinned_facts": [],
     "cover": "", "description": "",
     "auto_replies": False, "reply_options": {}, "group_cast": True, "models": {}, "avatar": {}, "avatar_image": "", "user_notes": "", "cast": [], "opening": "", "opening_in_context": True, "intro_images": [],

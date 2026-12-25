@@ -16,7 +16,7 @@ from typing import AsyncIterator
 
 import httpx
 
-from . import usage
+from . import localai, localrt, usage
 
 TIMEOUT = httpx.Timeout(connect=10, read=300, write=30, pool=10)
 
@@ -98,23 +98,95 @@ def _maybe_refusal(status: int, body: str, p: dict | None, model: str) -> None:
 
 
 _MERGE_SYSTEM: dict[str, bool] = {}
+_CAN_THINK: dict[str, bool] = {}     # Ollama's own word on whether a model has a thinking mode ("thinking" in its capabilities)
+
+
+async def _show(base: str, model: str) -> None:
+    """Ask Ollama about a model once, and remember what the app needs from the answer."""
+    if model not in _MERGE_SYSTEM:
+        try:
+            async with httpx.AsyncClient(timeout=5) as c:
+                info = (await c.post(base + "/api/show", json={"model": model})).json()
+                _MERGE_SYSTEM[model] = "[INST]" in (info.get("template") or "")
+                _CAN_THINK[model] = "thinking" in (info.get("capabilities") or [])
+        except Exception:
+            pass  # don't cache a failed lookup
 
 
 async def _merge_system(base: str, model: str) -> bool:
     """Mistral-style chat templates ([INST]...) paste the system prompt into the NEWEST user message, which moves it
     every turn and makes Ollama re-read the whole prompt. For those models we put it at the top of the FIRST user
     message instead, so the start of the prompt never changes and Ollama can reuse its cached copy."""
-    if model not in _MERGE_SYSTEM:
-        try:
-            async with httpx.AsyncClient(timeout=5) as c:
-                r = await c.post(base + "/api/show", json={"model": model})
-                _MERGE_SYSTEM[model] = "[INST]" in (r.json().get("template") or "")
-        except Exception:
-            return False  # don't cache a failed lookup
-    return _MERGE_SYSTEM[model]
+    await _show(base, model)
+    return _MERGE_SYSTEM.get(model, False)
+
+
+# Local models that "think" before answering unless told not to. Thinking can use up the whole reply limit before any
+# story text is written, and it is slow, so the app switches it off. Ollama says which models can think, but a model
+# downloaded as a GGUF file often doesn't carry that, so the common thinking families are also known by name, both as
+# Ollama names them (qwen3:14b, gemma4:26b) and as GGUF files are often named (.../Gemma-4-..., .../DeepSeek-R1-...).
+_THINKS_FIRST = re.compile(
+    r"qwen-?3|qwq|deepseek[-_ ]?(r1|v3\.[1-9])|gemma[-_ ]?4(?![0-9]|b)|magistral|phi-?4[-_ ]?(mini[-_ ]?)?(flash[-_ ]?)?reasoning"
+    r"|gpt-?oss|cogito|granite-?3\.[23]|granite-?4|exaone[-_ ]?(deep|4)|glm-?4\.[5-9]|glm-?[5-9]|kimi[-_ ]?k2[-_ ]?thinking|smollm-?3"
+    r"|seed[-_ ]?oss|olmo-?3[-_ .:\w]*think|nemotron|hunyuan|minimax[-_ ]?m[12]|ernie[-_ .\w]*thinking|-thinking|-reasoning", re.I)
+
+
+def thinks_first(model: str) -> bool:
+    return bool(_THINKS_FIRST.search(model or ""))
+
+
+def think_off(model: str, can_think: bool = False):
+    """The Ollama "think" setting that turns thinking off, or None to leave it out. gpt-oss cannot switch thinking
+    off at all (it ignores false), so it gets its lowest setting instead."""
+    if re.search(r"gpt-?oss", model or "", re.I):
+        return "low"
+    return False if can_think or thinks_first(model) else None
+
+
+_RUNNER = re.compile(r"runner|EOF|connection reset|cuda|out of memory|unable to (?:load|allocate)|failed to (?:load|allocate)|timed out waiting", re.IGNORECASE)
 
 
 async def _ollama(p, model, system, messages, temperature, max_tokens, num_ctx, extra):
+    """A local text call. On a card that cannot hold a text model and a picture model at once, the two take turns (localrt)."""
+    with localrt.writing():
+        if re.search(r"//(localhost|127\.0\.0\.1|\[::1\])[:/]", p["base_url"] + "/"):
+            async for _ in localrt.before_text(model, helper=True):
+                pass
+        async for c in _ollama_retry(p, model, system, messages, temperature, max_tokens, num_ctx, extra):
+            yield c
+
+
+async def _ollama_retry(p, model, system, messages, temperature, max_tokens, num_ctx, extra):
+    """One call to Ollama. Its model process sometimes falls over while loading (another program took the video memory for a moment) or Ollama is just being
+    restarted: as long as nothing has been written yet, the call is made once more after a short pause instead of failing the move."""
+    for go in (0, 1):
+        wrote = False
+        try:
+            async for c in _ollama_once(p, model, system, messages, temperature, max_tokens, num_ctx, extra):
+                wrote = True
+                yield c
+            return
+        except (httpx.ReadError, httpx.RemoteProtocolError, httpx.WriteError) as e:
+            if go or wrote:
+                raise ProviderError("Ollama stopped in the middle of the reply. Send the move again; if it keeps happening, pick a smaller model (💻 Local) or context size (⚙ Settings → Local models).") from e
+        except httpx.ReadTimeout as e:
+            raise ProviderError("The local model took too long to answer. It may be too big for this computer: pick a smaller model (💻 Local) or context size (⚙ Settings → Local models).") from e
+        except ProviderError as e:
+            if re.search(r"model .{1,200}not found", str(e)):
+                raise ProviderError(f"Ollama does not have the model {model} any more. Pick another one in 💻 Local, or get it again with: ollama pull {model}") from e
+            if wrote or not ("Can't reach Ollama" in str(e) or _RUNNER.search(str(e))):
+                raise
+            if localai.whole(model, num_ctx):          # it does not fit on the card whole any more (another program took the room): let Ollama divide it
+                localai.learn(model, whole=None)
+            if go:
+                if "Can't reach" in str(e):
+                    raise
+                raise ProviderError("Ollama could not run this model, most likely because video memory ran out. Close other programs that use the graphics card, or pick a smaller "
+                                    f"model (💻 Local) or context size (⚙ Settings → Local models). It said: {str(e)[:200]}") from e
+        await asyncio.sleep(3)
+
+
+async def _ollama_once(p, model, system, messages, temperature, max_tokens, num_ctx, extra):
     base = p["base_url"].rstrip("/")
     url = base + "/api/chat"
     msgs = _plain(messages)
@@ -122,14 +194,15 @@ async def _ollama(p, model, system, messages, temperature, max_tokens, num_ctx, 
         msgs[0]["content"] = system_text(system) + "\n\n" + msgs[0]["content"]
     else:
         msgs = [{"role": "system", "content": system_text(system)}] + msgs
+    think = think_off(model, _CAN_THINK.get(model, False))
     body = {
         "model": model,
         "messages": msgs,
         "stream": True,
-        **({"think": False} if "qwen3" in model.lower() else {}),  # Qwen3 "thinks" first by default: slow, and not wanted in a story
+        **({"think": think} if think is not None else {}),  # thinking models "think" first by default: slow, and not wanted in a story
         # Keep the model (and its KV cache of the story so far) in memory between turns.
         "keep_alive": extra.get("keep_alive") or "30m",
-        "options": {"temperature": temperature, "num_predict": max_tokens, "num_ctx": num_ctx},
+        "options": {"temperature": temperature, "num_predict": max_tokens, "num_ctx": num_ctx, **localai.whole(model, num_ctx)},
     }
     if extra.get("local"):      # Local mode (Settings): steadier sampling for prose, and valid JSON forced for the helpers that ask for a JSON object
         if JSON_ASK.search(system_text(system)):
@@ -140,14 +213,21 @@ async def _ollama(p, model, system, messages, temperature, max_tokens, num_ctx, 
         async with httpx.AsyncClient(timeout=TIMEOUT) as c:
             async with c.stream("POST", url, json=body) as r:
                 await _check(r)
+                got = 0
                 async for line in r.aiter_lines():
                     if not line.strip():
                         continue
                     d = json.loads(line)
                     if d.get("error"):
+                        if got and "repeat limit" in str(d["error"]):
+                            # Ollama stops a model that writes one token over and over. After a helper's JSON that is only blank space behind a finished answer;
+                            # after a story reply it is a stuck ending. What was written before is good either way.
+                            yield Usage(cut="format" not in body, output=got)
+                            return
                         raise ProviderError(d["error"])
                     chunk = d.get("message", {}).get("content", "")
                     if chunk:
+                        got += 1 if chunk.strip() else 0
                         yield chunk
                     if d.get("done"):
                         # prompt_eval_count is the TOTAL prompt size; how long it took to read is what shows reuse.
@@ -410,6 +490,9 @@ async def stream_chat(provider, model, system, messages, temperature=0.9, max_to
     fn = STREAMERS.get(provider["type"])
     if not fn:
         raise ProviderError(f"Unknown provider type: {provider['type']}")
+    if provider.get("type") == "ollama":       # every call to one local model uses the same window, or Ollama loads the model again each time
+        from . import localai, store
+        num_ctx = localai.window(store.load_config(), provider, model, num_ctx)
     async for chunk in _paced(provider, extra, fn(provider, model, system, messages, temperature, max_tokens, num_ctx, extra)):
         if isinstance(chunk, Usage):
             try:   # every call is logged for the usage report (see usage.py); never let that break a reply

@@ -193,7 +193,7 @@
       <label>Prompt style <small class="hint">(for this clip; the default is set under Picture makers → Adult (NSFW) videos)</small></label><select id="anStyle"><option value="new"${style === "older" ? "" : " selected"}>New: ready-made prompts for positions and finishes, or your full prompt</option><option value="older"${style === "older" ? " selected" : ""}>Older: the short prompt and 1.8.1 workflow</option></select>
       <div id="anNewBox"><label>Full video prompt <small class="hint">(optional. Used exactly as written, and kept as this picture's default until you empty the box. While a full prompt is used (yours or a ready-made one), “What should move?” has no effect: change the movement inside the prompt. Empty = positions and finishes use their ready-made prompt with the character's description filled in; other pictures use the short prompt. No AI is asked unless you press ✨.)</small></label>
       <textarea id="anPrompt" rows="8" style="font-size:12.5px;min-height:0;height:170px" placeholder="Empty = the ready-made prompt (positions and finishes) or the short prompt">${String(saved).replace(/&/g, "&amp;").replace(/</g, "&lt;")}</textarea>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin:4px 0"><button type="button" id="anDraft" title="An AI looks at the picture and writes a full prompt in the layout of your video workflow's own prompt. Nothing is kept until you press Make the video.">✨ Write a draft with the AI</button><button type="button" id="anClear">Empty the box</button><span class="hint" id="anPNote">${saved ? "A saved prompt for this picture is in the box." : ""}</span></div></div>` : ""}
+      <div class="actions left" style="margin:4px 0"><button type="button" id="anDraft" title="An AI looks at the picture and writes a full prompt in the layout of your video workflow's own prompt. Nothing is kept until you press Make the video.">✨ Write a draft with the AI</button><button type="button" id="anClear">Empty the box</button><span class="hint" id="anPNote">${saved ? "A saved prompt for this picture is in the box." : ""}</span></div></div>` : ""}
       <div id="anLoras"></div>
       <div id="anStrBox"><label>Motion strength</label><select id="anStr"><option value="">Automatic</option><option value="gentle">Gentle</option><option value="normal">Normal</option><option value="strong">Strong (full motion LoRAs)</option></select></div>
       <div class="actions" style="margin-top:10px"><button type="button" id="anCancel">Cancel</button><button type="button" id="anGo" class="primary">Make the video</button></div></div>`;
@@ -222,7 +222,7 @@
       clearTimeout(wait);
       loras = found;
       box.innerHTML = loras.length ? `<label>LoRA strengths <small class="hint">(positions and finishes; only the LoRAs ComfyUI has are listed. 0 = off. Your settings are remembered for all position and finish videos, including Animate all, when you press Make the video. They apply when the ready-made prompt or your own full prompt is used.)</small></label>${loraRows()}
-      <div class="actions" style="justify-content:flex-start;margin:4px 0"><button type="button" id="anLoraReset">Back to the workflow's strengths</button></div>` : "";
+      <div class="actions left" style="margin:4px 0"><button type="button" id="anLoraReset">Back to the workflow's strengths</button></div>` : "";
       box.querySelectorAll(".anlora").forEach((e) => e.oninput = () => { box.querySelector("#anLv" + e.dataset.i).textContent = Number(e.value); });
       if (loras.length) box.querySelector("#anLoraReset").onclick = () => box.querySelectorAll(".anlora").forEach((e) => { e.value = loras[e.dataset.i].default; e.oninput(); });
       swap();
@@ -271,7 +271,7 @@ async function animateAll(slug, btn, note) {
   box.style.cssText = "margin:8px 0;padding:8px 10px;border:1px solid var(--line, #8884);border-radius:8px";
   box.innerHTML = `<div><b>Which pictures should get a video?</b></div>
     <div class="animgroups" style="display:flex;flex-wrap:wrap;gap:4px 16px;margin:6px 0">${c.groups.map((g) => `<label class="chk"><input type="checkbox" data-k="${esc(g.id)}" checked> ${esc(g.label)} <small class="muted">(${g.total}${g.with_video ? `, ${g.with_video} done` : ""})</small></label>`).join("")}</div>
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;align-items:center;gap:8px">
+    <div class="actions left" style="align-items:center;gap:8px">
       <button type="button" class="aAll">All</button><button type="button" class="aNone">None</button>
       <span class="hint aSum"></span><button type="button" class="primary aGo">🎬 Animate</button><button type="button" class="aCancel">Cancel</button></div>
     <div class="hint">Each video takes a few minutes on your computer, so this can run a long time. You can keep playing; new pictures are drawn first. ⏹ Stop pictures cancels it. Pictures that already have a video are skipped.</div>`;

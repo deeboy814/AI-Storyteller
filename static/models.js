@@ -59,7 +59,7 @@ function mountAIChooser(el, { initial = {}, onChange = null, roles = null } = {}
     const o = st.opts;
     el.innerHTML = `<div class="aiBox">
       <div class="hint">Your computer: <b>${esc(o.hardware.summary)}</b> <button data-rescan>Re-scan</button></div>
-      ${o.notes.map((n) => `<div class="hint" style="color:var(--warn,#b8860b)">⚠ ${esc(n)}</div>`).join("")}
+      ${o.notes.map((n) => `<div class="hint warntext">⚠ ${esc(n)}</div>`).join("")}
       ${ROLES.map(roleHtml).join("")}
       ${o.install.length ? `<details class="hint"><summary>Local models worth installing for this computer</summary>${o.install.map((i) => `<div><code>${esc(i.command)}</code> · ${i.size_gb} GB · ${esc(i.note)}</div>`).join("")}<div>Run the command in a terminal, then Re-scan.</div></details>` : ""}
     </div>`;

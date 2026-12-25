@@ -58,7 +58,7 @@
         <small class="hint">${why[m.reason] || "removed"} ${new Date(m.deleted * 1000).toLocaleDateString()} · ${m.days_left} day${m.days_left === 1 ? "" : "s"} left</small>
         <span class="binbtns"><button type="button" class="binrestore">Restore</button><button type="button" class="x binforever" title="Delete for good">×</button></span></figcaption></figure>`).join("") : '<p class="hint">The bin is empty.</p>'}</div>
       <div class="hint" id="binStatus" role="status"></div>
-      <div class="actions"><button type="button" id="binEmpty" class="danger"${data.items.length ? "" : " disabled"}>Empty the bin</button><span style="flex:1"></span><button type="button" id="binBack">${back ? "Back" : "Close"}</button></div>`);
+      <div class="actions"><button type="button" id="binEmpty" class="danger"${data.items.length ? "" : " disabled"}>Empty the bin</button><span class="grow"></span><button type="button" id="binBack">${back ? "Back" : "Close"}</button></div>`);
     const card = $("modalCard");
     $("binBack").onclick = () => (back ? back() : closeModal());
     $("binEmpty").onclick = async () => {

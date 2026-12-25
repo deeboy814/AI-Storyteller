@@ -34,7 +34,7 @@ function showInventory() {
   modal(`<h2>🎒 Inventory</h2>
     <label class="chk top"><input type="checkbox" id="invOn" ${inv.on ? "checked" : ""}><span><b>Let the app keep the inventory for this story</b><span class="hint">Items become cards with a quantity and an effect. The narrator reports what you gain, use up or lose in a hidden line, and the app does the counting. The narrator is given the true list every move, so using something you do not have fails in the story. Off by default; turning it on takes over any item list the story already kept.</span></span></label>
     <div id="invRows"></div>
-    <div class="actions" style="justify-content:flex-start"><button id="invAdd">＋ Add item</button><button id="invScan" title="One small helper-AI request">Read my items from the story</button><span class="hint" id="invMsg"></span></div>
+    <div class="actions left"><button id="invAdd">＋ Add item</button><button id="invScan" title="One small helper-AI request">Read my items from the story</button><span class="hint" id="invMsg"></span></div>
     <div class="actions"><button id="mClose">Cancel</button><button class="primary" id="mSave">Save</button></div>`);
   const read = () => { rows = [...document.querySelectorAll("#invRows .invrow:not(.invhdr)")].map((r) => ({ id: r.dataset.id || undefined, name: r.querySelector(".iN").value, qty: +r.querySelector(".iQ").value || 0, effect: r.querySelector(".iE").value, equipped: r.querySelector(".iW").checked })); };
   const draw = () => {

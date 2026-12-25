@@ -14,7 +14,7 @@ function showArtHub(tab = "Overview") {
   const places = story.places || [], placesArt = places.filter((p) => p.url).length, bd = story.backdrop || {};
   const bg = (config && config.image_bg) || {}, onoff = (v) => (v ? "on" : "off");
   const intro = (story.intro_images || []).length;
-  const card = (icon, title, status, buttons) => `<div class="hubcard"><div class="hubhead"><span>${icon}</span><b>${title}</b></div><div class="hubstatus">${status}</div><div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px">${buttons}</div></div>`;
+  const card = (icon, title, status, buttons) => `<div class="hubcard"><div class="hubhead"><span>${icon}</span><b>${title}</b></div><div class="hubstatus">${status}</div><div class="actions left">${buttons}</div></div>`;
   modal(`<h2>🖼 Art</h2>
     <p class="hint">Everything that makes pictures for “${esc(story.title)}”. Pick what you want to make or change.</p>
     <div class="tabs"><button class="tab hubtab" data-tab="Overview">Overview</button><button class="tab hubtab" data-tab="Style">Style &amp; options</button><button class="tab hubtab" data-tab="Backgrounds">Backgrounds</button><button class="tab hubtab" data-tab="Makers">Picture makers</button></div>
@@ -27,7 +27,7 @@ function showArtHub(tab = "Overview") {
           shown.map((c) => `<button class="hSheet" data-slug="${esc(c.slug)}" title="Open ${esc(c.name)}'s sheet">${has(c) ? "✓ " : ""}${esc(c.name)}</button>`).join("") + (cast.length > shown.length ? `<button id="hSheetMore">All characters…</button>` : "")); })()}
       ${card("🧑", "Your avatar", story.avatar_image ? "Has a picture" : "No picture yet", `<button id="hAvatar">Avatar picture…</button>`)}
       ${card("📍", "Places", `${places.length} place${places.length === 1 ? "" : "s"} · ${placesArt} with pictures`, `<button id="hPlaces">Manage places…</button>`)}
-      ${card("🌄", "Backgrounds", `Showing: ${esc(bd.name || (bd.url ? "a picture you chose" : "nothing yet"))}<br>Changes automatically: ${onoff(a.auto_backdrop)}${a.dynamic_backdrop ? " (also for dramatic moments)" : ""} · screen display: ${onoff(config && config.ui_backdrop)}`, `<button id="hBg">Backgrounds…</button>`)}
+      ${card("🌄", "Backgrounds", `Showing: ${esc(bd.name || (bd.url ? "a picture you chose" : "nothing yet"))}<br>Changes automatically: ${onoff(a.auto_backdrop)}${a.dynamic_backdrop ? " (also for dramatic moments)" : ""} · screen display: ${onoff((story.prefs || {}).ui_backdrop ?? (config && config.ui_backdrop))}`, `<button id="hBg">Backgrounds…</button>`)}
       ${card("📖", "Cover", story.cover ? "Has a cover on the Home card" : "No cover yet", `<button id="hCover">Cover art…</button>`)}
       ${card("🖼", "Intro panels", `${intro} picture${intro === 1 ? "" : "s"} shown at the start of the story`, `<button id="hIntro">Intro panels…</button>`)}
       ${card("🎬", "Scene pictures", `Auto-illustrate: ${onoff(a.auto)} · a picture most turns: ${onoff(a.scene_often)}${(a.scene_gap || 1) > 1 ? " · one every " + a.scene_gap + " turns" : ""} · shown ${({ panel: "in the side panel", banner_top: "as a banner above the narration", banner_bottom: "as a banner below the narration" })[a.scene_where] || "under the reply"}`, `<button id="hIllus" ${busy ? "disabled" : ""}>Illustrate the latest reply</button><button id="hStyle1">Options…</button>`)}
@@ -36,7 +36,7 @@ function showArtHub(tab = "Overview") {
           cp ? `<button id="hAnimAll" title="Make a short video of every picture in this story (characters, outfits, places, scene pictures, the cover), one after another. Pictures that already have a video are skipped.">🎬 Animate all pictures in this story</button><button id="hVidSet">Video settings…</button><span class="hint" id="hAnimNote" role="status"></span>` : `<button id="hVidSet">Picture makers…</button>`); })()}
     </div>
     <div id="hubStyle" class="hidden"><div id="hubArtStyle"></div><div id="hubArtStylePick" class="hidden"></div>${artTabHtml().replace('id="tabArt" class="hidden"', 'id="tabArt"').replace(/<div class="field"><label>Art style[\s\S]*?class="stylepick"[\s\S]*?<\/select><\/div>/, "")}
-      <div class="actions sticky"><span class="hint" id="hubStyleNote"></span><span style="flex:1"></span><button class="primary" id="hubStyleSave">Save</button></div></div>
+      <div class="actions sticky"><span class="hint" id="hubStyleNote"></span><span class="grow"></span><button class="primary" id="hubStyleSave">Save</button></div></div>
     <div id="hubBackgrounds" class="hidden"></div>
     <div id="hubMakers" class="hidden"></div>
     <div class="actions" style="margin-top:8px"><button id="mClose">Close</button></div>`);
@@ -104,7 +104,7 @@ function showArtHub(tab = "Overview") {
     const box = $("hubBackgrounds"), b = story.backdrop || {}, st = story.art || {};
     box.innerHTML = `<p class="hint">The picture behind the story on the sides of a wide window (shown while “Show the story's backdrop” is on in Settings → Appearance; it is ${config && config.ui_backdrop ? "on" : "off"} now). It can follow the scene automatically: after each reply the helper model says where the scene is, and a Places picture, an earlier background or a newly drawn one is used. ${bg.on ? `New ones are drawn with ${esc(bg.model || "the separate backdrop maker")}.` : "New ones are drawn with this story's picture maker."}</p>
       ${b.url ? `<img class="bdprev" src="${esc(b.url)}" alt=""><div class="hint">Now: ${esc(b.name || "chosen by you")}${b.source ? ` · ${esc(b.source)}` : ""}</div>` : '<div class="hint">No backdrop yet.</div>'}
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="bdSetting">✨ From the story's setting</button><button id="bdScene">✨ From the latest scene</button>
+      <div class="actions left"><button id="bdSetting">✨ From the story's setting</button><button id="bdScene">✨ From the latest scene</button>
         <label class="btnlike">Upload…<input type="file" id="bdUp" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${b.url ? '<button id="bdDel">Remove</button>' : ""}</div>
       <div class="hint" id="bdNote">Drawing takes a few seconds with a local model. Environment only: nobody is in the picture.</div>
       <details class="sub" open><summary>Automatic background</summary>
@@ -157,7 +157,7 @@ const fld = (label, control, help = "") => `<div class="field"><label>${label}</
     <label class="chk top"><input type="checkbox" id="sRtSwap" ${config.rt_swap !== false ? "checked" : ""}><span><b>Make room for pictures</b><span class="hint">If video memory is short when a local picture is about to be drawn, the local text model is unloaded first (it reloads at your next turn). Helpful on 12 GB cards that can't hold both.</span></span></label>
     <h3>Character art across stories</h3>
     <label class="chk top"><input type="checkbox" id="sReuse" ${config.reuse_art ? "checked" : ""}><span><b>Reuse character art across stories</b><span class="hint">Borrow a character's pictures from another story as a face reference (Cast → character → Images). Only identity carries over: each story's own art style and setting still apply, so the character looks like they belong to the new story.</span></span></label>
-    <div class="actions sticky"><span class="hint" id="mkNote"></span><span style="flex:1"></span><button class="primary" id="mkSave">Save</button></div>`;
+    <div class="actions sticky"><span class="hint" id="mkNote"></span><span class="grow"></span><button class="primary" id="mkSave">Save</button></div>`;
   $("sRtMode").value = config.rt_comfy_mode || "stop";
   collapsify(box);
   let sync = null;
@@ -192,11 +192,11 @@ function showMakersOnly() {
 // Fold each "<h3>" section of a settings pane into a collapsible block (the first one open), so long panes can be skimmed and minimised.
 function collapsify(pane, openFirst = true) {
   if (!pane) return;
-  let cur = null, first = true;
+  let cur = null, first = true; const few = pane.querySelectorAll(":scope > h3").length <= 3;      // a short pane needs no folding: everything is open
   for (const k of [...pane.children]) {
     if (k.classList.contains("actions") && k === pane.lastElementChild) break;   // a closing Save row stays outside the folded sections, so it is always visible
     if (k.tagName === "H3") {
-      cur = document.createElement("details"); cur.className = "sub"; cur.open = first && openFirst; first = false;
+      cur = document.createElement("details"); cur.className = "sub"; cur.open = (first || few) && openFirst; first = false;
       const sm = document.createElement("summary"); sm.innerHTML = k.innerHTML; cur.appendChild(sm); pane.replaceChild(cur, k);
     } else if (cur) cur.appendChild(k);
   }
@@ -228,18 +228,18 @@ async function showSpecies(nav = {}) {
         <label>Colour palette <small class="hint">(the colours this species is drawn in: skin, hair, eyes, clothing. Added to every member's picture prompt)</small></label><textarea class="short spPalette" rows="2" placeholder="e.g. muted greys and deep teal, bronze trim, pale ash skin">${esc(sp.palette || "")}</textarea>
         <label>Clothing style <small class="hint">(what this species wears: cut, materials, gear. Added to every member's picture prompt)</small></label><textarea class="short spClothing" rows="2" placeholder="e.g. layered quilted robes, high collars, no bare arms">${esc(sp.clothing || "")}</textarea>
         <label>Gender of this species <small class="hint">(every member is drawn this way: the picture prompts get the matching words and tags, and the narrator is told)</small></label>
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;gap:6px;margin:2px 0 6px"><select class="spGender">${[["", "Any (mixed or as written)"], ["female", "Female only"], ["male", "Male only"], ["hermaphrodite", "Hermaphrodite only"], ["unisex", "Unisex only (no male or female distinction)"], ["other", "Other only (describe below)"]].map(([v, t]) => `<option value="${v}" ${(sp.gender || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select><input class="spGenderNote" value="${esc(sp.gender_note || "")}" placeholder="optional note, or for Other: what it is (e.g. neuter, no visible sex)" style="flex:1;min-width:220px"></div>
+        <div class="actions left" style="margin:2px 0 6px"><select class="spGender">${[["", "Any (mixed or as written)"], ["female", "Female only"], ["male", "Male only"], ["hermaphrodite", "Hermaphrodite only"], ["unisex", "Unisex only (no male or female distinction)"], ["other", "Other only (describe below)"]].map(([v, t]) => `<option value="${v}" ${(sp.gender || "") === v ? "selected" : ""}>${t}</option>`).join("")}</select><input class="spGenderNote" value="${esc(sp.gender_note || "")}" placeholder="optional note, or for Other: what it is (e.g. neuter, no visible sex)" style="flex:1;min-width:220px"></div>
         <label>Combat clothing <small class="hint">(what this species wears in fights: used for the Actions pictures and fight scenes instead of the clothing style above)</small></label><textarea class="short spCombat" rows="2" placeholder="e.g. grey combat fatigues with plated shoulder guards, field harness, rifle sling">${esc(sp.combat || "")}</textarea>
         <label>Words to keep out of this species' pictures <small class="hint">(negative prompt: added to the negative words of their portraits, reference redraws and pictures where only they appear)</small></label><textarea class="short spNeg" rows="2" placeholder="e.g. human ears, tail, fur">${esc(sp.negative || "")}</textarea>
-        <div class="actions" style="justify-content:flex-start;margin:2px 0 6px"><button class="spWrite" title="The helper model fills the description, story traits, palette, clothing, combat clothing, negative words and gender from the story prompt and this species' members. Boxes it has nothing for are left as they are. Nothing is saved until you press Save.">✨ Fill everything from the story</button></div>
+        <div class="actions left" style="margin:2px 0 6px"><button class="spWrite" title="The helper model fills the description, story traits, palette, clothing, combat clothing, negative words and gender from the story prompt and this species' members. Boxes it has nothing for are left as they are. Nothing is saved until you press Save.">✨ Fill everything from the story</button></div>
         <label>Picture maker for this species <small class="hint">(a character can still choose their own)</small></label><select class="spMaker"></select>
         <label>LoRA for this species <small class="hint">(used for the reference picture and every character of this species; ComfyUI only)</small></label>
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;gap:6px;margin:2px 0 6px"><select class="spLora" style="max-width:320px"><option value="">(none)</option></select><input class="spLoraSt" type="number" step="0.05" min="-2" max="2" value="${esc(String(sp.lora_strength ?? 1))}" style="width:80px" title="Strength: 0.6 to 1.0 is usual"><input class="spLoraTrig" value="${esc(sp.lora_trigger || "")}" placeholder="trigger words (filled in from the LoRA)" style="max-width:220px"></div>
-          <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><button class="spLib" title="Keeps this species, with its reference pictures, in your library, so other stories can add it.">📚 Save to library</button><span class="hint spLibMsg" role="status"></span></div></div></div></div>`;
+        <div class="actions left" style="margin:2px 0 6px"><select class="spLora" style="max-width:320px"><option value="">(none)</option></select><input class="spLoraSt" type="number" step="0.05" min="-2" max="2" value="${esc(String(sp.lora_strength ?? 1))}" style="width:80px" title="Strength: 0.6 to 1.0 is usual"><input class="spLoraTrig" value="${esc(sp.lora_trigger || "")}" placeholder="trigger words (filled in from the LoRA)" style="max-width:220px"></div>
+          <div class="actions left"><button class="spLib" title="Keeps this species, with its reference pictures, in your library, so other stories can add it.">📚 Save to library</button><span class="hint spLibMsg" role="status"></span></div></div></div></div>`;
   };
   modal(`<h2>🧬 Species</h2><p class="hint">Every character has a species (empty means human). Each species can have several <b>reference pictures</b>: a general look, a male and a female one (only the one sex for a species of one sex), and its daily and combat clothing. The <b>first picture drawn</b> for a species becomes its general look by itself. A new character of the species is drawn from tiny versions of the picture of their sex and of the clothing, so they share the look but have their own face. After a character has pictures of their own, those are used instead (a fight picture also gets the combat clothing picture).</p>
     <div id="spList">${list.map(card).join("") || '<p class="hint">No species yet. Give a character a species (character page → Species) or add one below.</p>'}</div>
-    <div class="actions" style="justify-content:flex-start"><input id="spNew" placeholder="Add a species, e.g. Elf" style="max-width:220px"><button id="spAdd">Add</button><button id="spFromLib" title="Add a species you kept in the library, with its reference picture">📚 Add from library…</button><span style="flex:1"></span><span class="hint" id="spNote"></span><button class="primary" id="spSave">Save</button></div>
+    <div class="actions left"><input id="spNew" placeholder="Add a species, e.g. Elf" style="max-width:220px"><button id="spAdd">Add</button><button id="spFromLib" title="Add a species you kept in the library, with its reference picture">📚 Add from library…</button><span class="grow"></span><span class="hint" id="spNote"></span><button class="primary" id="spSave">Save</button></div>
     <div class="actions" style="margin-top:8px"><button id="mClose">Close</button></div>`);
   $("mClose").onclick = () => { closeModal(); renderAll(); };
   // The reference pictures of one card: a tile per picture, each with Upload, "use a character's picture", Draw (pick from 4) and Clear. Only this block is redrawn, so
@@ -311,8 +311,8 @@ async function showSpecies(nav = {}) {
     const draw = () => modal(`<h2>📚 Species library</h2><p class="hint">Species you kept from your stories. Adding one brings its description, story traits, picture maker, LoRA and reference picture into this story.</p>
       ${lib.map((e) => `<div class="aiBox" data-id="${esc(e.id)}"><div class="bioTop">${e.image ? `<img class="bioimg" src="${thumbUrl(e.image, 200)}" alt="">` : '<div class="noart" style="width:80px;height:100px">No picture</div>'}
         <div style="flex:1"><b>${esc(e.name)}</b>${e.lora ? ` <small class="muted">LoRA ${esc(e.lora)} @ ${esc(String(e.lora_strength ?? 1))}</small>` : ""}<div class="hint">${esc(oneLine(e.description || "", 220))}</div>
-        <div class="actions" style="justify-content:flex-start;margin-top:6px"><button class="primary slAdd">Add to this story</button><button class="danger slDel">Remove from library</button></div></div></div></div>`).join("") || '<p class="hint">Nothing here yet. Use “Save to library” on a species card.</p>'}
-      <div class="actions"><span class="hint" id="slNote"></span><span style="flex:1"></span><button id="slBack">← Species</button></div>`);
+        <div class="actions left"><button class="primary slAdd">Add to this story</button><button class="danger slDel">Remove from library</button></div></div></div></div>`).join("") || '<p class="hint">Nothing here yet. Use “Save to library” on a species card.</p>'}
+      <div class="actions"><span class="hint" id="slNote"></span><span class="grow"></span><button id="slBack">← Species</button></div>`);
     const bind = () => {
     $("slBack").onclick = () => showSpecies(nav);
     document.querySelectorAll(".slAdd").forEach((b) => b.onclick = async () => {

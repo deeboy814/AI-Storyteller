@@ -15,7 +15,7 @@ async function showCastLibraryEditor(id, opts = {}) {
     ${opts.cardNotes ? `<div class="cardnotes"><b>✔ Card imported into your library.</b> Check it below${story && story.id ? ", then add it to this story from the library" : "; open a story and use “From the library” to add it"}.<ul>${opts.cardNotes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul></div>` : ""}
     <div id="clMain"><div class="avrow"><div id="clPreview">${c.image ? `<img class="avatar" src="${esc(c.image)}" alt="">` : '<div class="avatar noimg">No picture yet</div>'}</div>
       <div><input type="file" id="clFile" accept="image/png,image/jpeg,image/webp,image/gif" style="padding:4px">${c.image ? videoBar(c.image) : ""}
-        <div class="actions" style="justify-content:flex-start;margin-top:8px"><button id="clGen">✨ Draw 4 options from the description</button></div>
+        <div class="actions left"><button id="clGen">✨ Draw 4 options from the description</button></div>
         <div class="field"><label>Draw it in the style of</label><select id="clStory"><option value="">No particular story (the default picture maker)</option>${stories.map((s) => `<option value="${esc(s.id)}">${esc(s.title)}</option>`).join("")}</select></div>
         <div id="clNote" class="hint">Uploads are saved at once. Drawing uses that story's picture maker and art style; pick another story later for another version.</div></div></div>
     <label>Name</label><input id="cl_name" value="${esc(c.name)}" placeholder="Name">
@@ -24,18 +24,18 @@ async function showCastLibraryEditor(id, opts = {}) {
     <label>Personality</label><input id="cl_personality" value="${esc(c.personality || "")}">
     <label>Bio</label><textarea class="short" id="cl_bio" rows="3">${esc(c.bio || "")}</textarea>
     ${c.id ? `<div class="cardout"><b>📇 Export as a character card</b><div class="hint">For SillyTavern, Chub and other apps: name, looks, face, personality and bio, with this picture. Read the text before sharing it. Hidden data in the picture file (such as your picture maker's prompt) is removed.</div>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" data-card="png" ${c.image ? "" : 'disabled title="Add a picture first, or export as JSON"'}>PNG card</button><button type="button" data-card="json">JSON file</button></div></div>` : ""}
+      <div class="actions left"><button type="button" data-card="png" ${c.image ? "" : 'disabled title="Add a picture first, or export as JSON"'}>PNG card</button><button type="button" data-card="json">JSON file</button></div></div>` : ""}
     </div>
     ${sheetsOk && c.id ? `<div id="clSheet" class="hidden">
       <p class="hint">${esc(c.name)}'s character sheet, kept in the library. It is copied into a story together with the character, but only into a story that has character sheets switched on.</p>
       <div id="shRows">${(sh.stats || []).map(statRow).join("")}</div>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" id="shAdd">＋ Add a stat</button><select id="shPreset"><option value="">Add a ready-made set…</option><option value="simple">Level, HP</option><option value="rpg">Level, HP, Strength, Agility, Intellect, Charisma</option><option value="dnd">Level, HP, AC, STR, DEX, CON, INT, WIS, CHA</option></select></div>
+      <div class="actions left"><button type="button" id="shAdd">＋ Add a stat</button><select id="shPreset"><option value="">Add a ready-made set…</option><option value="simple">Level, HP</option><option value="rpg">Level, HP, Strength, Agility, Intellect, Charisma</option><option value="dnd">Level, HP, AC, STR, DEX, CON, INT, WIS, CHA</option></select></div>
       <label>Notes <small class="hint">(skills, gear, abilities, anything else)</small></label><textarea class="short" id="shNotes" rows="4" maxlength="1200">${esc(sh.notes || "")}</textarea>
       <label>Your own picture <small class="hint">(a stat card or anything you like; for you only)</small></label>
       <div class="shimg">${sh.image ? `<a href="${esc(sh.image)}" target="_blank"><img src="${esc(sh.image)}" alt="" style="max-width:100%;max-height:360px;border-radius:8px"></a>` : '<span class="hint">No picture yet.</span>'}</div>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><label class="btnlike">${sh.image ? "Replace picture…" : "Upload a picture…"}<input type="file" id="shFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${sh.image ? '<button type="button" id="shImgDel">Remove picture</button>' : ""}</div>
-      <div class="actions"><span class="hint" id="shStatus"></span><span style="flex:1"></span><button type="button" class="primary" id="shSave">Save sheet</button></div></div>` : ""}
-    <div class="actions sticky">${c.id ? '<button class="danger" id="clDel">Delete</button>' : ""}<span style="flex:1"></span><button id="clBack">← Library</button><button class="primary" id="clSave">Save</button></div>`);
+      <div class="actions left"><label class="btnlike">${sh.image ? "Replace picture…" : "Upload a picture…"}<input type="file" id="shFile" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${sh.image ? '<button type="button" id="shImgDel">Remove picture</button>' : ""}</div>
+      <div class="actions"><span class="hint" id="shStatus"></span><span class="grow"></span><button type="button" class="primary" id="shSave">Save sheet</button></div></div>` : ""}
+    <div class="actions sticky">${c.id ? '<button class="danger" id="clDel">Delete</button>' : ""}<span class="grow"></span><button id="clBack">← Library</button><button class="primary" id="clSave">Save</button></div>`);
   const body = () => ({ name: $("cl_name").value, appearance: $("cl_appearance").value, face: $("cl_face").value, personality: $("cl_personality").value, bio: $("cl_bio").value,
     species: c.species || "", maker: c.maker || "", face_lora: c.face_lora || "", face_trigger: c.face_trigger || "" });
   const ensure = async () => { if (!c.id) c = await api("/cast-library", { method: "POST", body: body() }); return c.id; };
@@ -56,7 +56,7 @@ async function showCastLibraryEditor(id, opts = {}) {
   const showOpts = (lid, cands) => {
     $("clNote").innerHTML = `<b>Pick a picture.</b> Click one to see it full size. Nothing is saved until you choose one.
       <div class="gallery">${cands.map((u) => `<figure><img loading="lazy" src="${thumbUrl(u, 480)}" alt=""><figcaption><button class="primary clUse" data-url="${esc(u)}">Use this one</button></figcaption></figure>`).join("")}</div>
-      <div class="actions" style="justify-content:flex-start"><button id="clMore">Draw 4 more</button></div>`;
+      <div class="actions left"><button id="clMore">Draw 4 more</button></div>`;
     document.querySelectorAll(".clUse").forEach((b) => b.onclick = async () => { c = { ...c, ...(await api(`/cast-library/${lid}/use`, { method: "POST", body: { url: b.dataset.url } })) }; prev(c.image); $("clNote").textContent = "Saved. Press Save to keep the description too."; });
     $("clMore").onclick = gen;
   };

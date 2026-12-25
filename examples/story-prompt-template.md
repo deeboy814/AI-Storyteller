@@ -27,12 +27,12 @@ An example of one exchange, including the portrait tag lines.
 
 ## Quests   (optional)
 Tell the narrator to invent quests as the story goes, with objectives and a reward scaled to difficulty, to announce them in the story,
-and to grant the reward in the same reply the quest is completed. Pair it with a *Quest log* tracker (creator → Trackers) so quests show in the side panel.
+and to grant the reward in the same reply the quest is completed. Pair it with a *Quest log* tracker (creator → Trackers & endings) so quests show in the side panel.
 
 ## Status panel   (optional)
 A fenced ```Info block the narrator prints at the top of every reply. The app can read rows like
 Name:👤/❤️95(+1)/Location/"thought" to fill the side panel. Or skip this and let the app track things itself
-(Settings → AI & story → Side panel).
+(📝 Story → ⚙ Story settings → Side panel).
 ```
 
 Tips

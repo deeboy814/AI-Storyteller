@@ -4,7 +4,7 @@ A **story package** is one `.zip` file that holds everything an author makes for
 
 The example package **The Lantern Market** (`Example Story Package - The Lantern Market.zip`) is a complete, playable story built to show every part and to use every feature of the app: its prompt's `GUIDE:` lines say where each feature is and how to try it. Import it, open **📝 Story** and read the lines that start with `GUIDE:` in the prompt; then come back here for the details.
 
-The quickest way to make your own: import the example, change each part in the app, then export it with **Settings → Libraries & backup → Export this story → Story package**.
+The quickest way to make your own: import the example, change each part in the app, then export it with **🧰 → 📤 Export → Story package**.
 
 ---
 
@@ -104,7 +104,7 @@ Locations the story returns to. Each has a **name** the narrator uses in place t
 
 Also in this tab: portrait shape, whether new characters get art offered, the "right now" card and where scene pictures appear. A **cover** (🖼 Art → Cover) and a **backdrop** (🖼 Art → Backgrounds) finish the package.
 
-## 9. Side-panel trackers (📝 Story → Writing & panel → Side panel)
+## 9. Side-panel trackers (📝 Story → ⚙ Story settings → Side panel)
 
 Choose **I choose the fields**, then add one tracker per label in your status line, with exactly the same label:
 
@@ -164,7 +164,7 @@ A ready-made player character that fits the world: name, gender, age, looks, per
 
 ## 11. Export
 
-**Settings → Libraries & backup → Export this story → Story package:**
+**🧰 → 📤 Export → Story package:**
 - **All pictures** (or one per character for a smaller file);
 - tick **Include my avatar sheet as a starter character**;
 - tick **Smaller file: save pictures as WebP** to make the file several times smaller (animated PNG pictures stay as they are, so they keep moving);
@@ -196,7 +196,7 @@ Turns, memory, notes, usage and API keys are never included.
 
 ## 13. Stat points and dice (optional, for stories with stats)
 
-- **Points the player spends:** give your Points tracker a **spend points on** list (📝 Story → Writing & panel → Side panel; for example `Strength, Stamina`) and an optional **max**. The side panel then shows **+** buttons, the app does the arithmetic, a window opens at the start of a new game to place starting points (read from the avatar sheet: "Strength 8, … Free points: 5"), and the narrator is told the final numbers and never assigns points itself. Players can add skills (for example a class's) in that window.
+- **Points the player spends:** give your Points tracker a **spend points on** list (📝 Story → ⚙ Story settings → Side panel; for example `Strength, Stamina`) and an optional **max**. The side panel then shows **+** buttons, the app does the arithmetic, a window opens at the start of a new game to place starting points (read from the avatar sheet: "Strength 8, … Free points: 5"), and the narrator is told the final numbers and never assigns points itself. Players can add skills (for example a class's) in that window.
 - **Dice:** the 🎲 button in ⚡ rolls a d20 + (stat − 5) against a difficulty and sends the outcome to the narrator as final. If your story prompt mentions rolls, checks or dice, the app also rolls **automatically** for risky actions; otherwise rolls happen only when the player presses 🎲. The player can change this in the same window.
 
 ## Checklist
@@ -221,15 +221,15 @@ Besides the parts above, a package can ship all of these (the Lantern Market use
 | **Alternate openings** | 📝 Story → Story → Story start → Alternate openings (up to 6) | Three ways to begin: the Lily Raft, the Drowned Archive, a late arrival. The player picks before the first move. |
 | **Story beats** | 📝 Story → Beats | Ten beats: by move count (`turn`), by Night, by the Lanterns count, two that fire only for the road taken (`Route`), two timed by the world clock (midnight and 04:30) and one that follows an earlier beat. If you write `story.json` by hand, use beat ids made of letters and numbers only, or a following beat cannot find the one it follows. |
 | **Lore** | 🧰 tools panel → 📚 Lore library | Nine entries sent only when a trigger word appears; one tone entry is always sent. |
-| **World clock** | 📝 Story → Story → Options → World clock | On, starts at 20:00, 20 minutes per reply. |
+| **World clock** | 📝 Story → ⚙ Story settings → World and dice → World clock | On, starts at 20:00, 20 minutes per reply. |
 | **Dice** | 🎲 in the ⚡ Quick window | Automatic rolls on, medium difficulty, against four stat trackers. |
-| **Command buttons** | 📝 Story → Story → Options → Command buttons | Five buttons: two that send, one that opens the input box, one that opens the stat-points window. |
-| **Trackers with a start value, a point pool and a counter** | 📝 Story → Writing & panel → Side panel | Stats with starting values, a Points tracker that is spent on the stats, a "Night turn" counter, a Route choice and a per-character Trust slider. |
+| **Command buttons** | 📝 Story → ⚙ Story settings → Command buttons | Five buttons: two that send, one that opens the input box, one that opens the stat-points window. |
+| **Trackers with a start value, a point pool and a counter** | 📝 Story → ⚙ Story settings → Side panel | Stats with starting values, a Points tracker that is spent on the stats, a "Night turn" counter, a Route choice and a per-character Trust slider. |
 | **Inventory** | 🧰 tools panel → 🎒 Inventory | On, with four starting items. |
 | **Generic characters** | 🧰 Cast → Cast tools → Generic characters… | Three throwaway characters shown as one card. |
 | **A character with no picture** | 🧰 Cast → click a character → Images | Pim, so you can try drawing a face (pick from 4). |
 | **Also-called names** | A character's page → Also called | "the Warden" for Ottilie. |
-| **Narration style** | 📝 Story → Narration (the standing instructions are under 🧰 → Avatar → User notes) | A mystery tone, vivid prose, a dry wit and occasional winks (the sarcasm and fourth-wall choices); the Preview buttons show how it reads. |
+| **Narration style** | 📝 Story → Narration (the standing instructions are under 🧰 → Avatar → User notes) | A mystery tone, vivid prose, a dry wit and occasional winks (the sarcasm and fourth-wall choices). Point of view, tense, language, challenge, who moves the plot, violence and things to leave out are left to the prompt; the Preview buttons show how it reads. |
 | **Species options** | 🖼 Art → Species & makers… | Mothfolk and Human have a palette, clothing, combat clothing and words to keep out; the Wisplings are an all-unisex species. |
 | **Intro panels** | 🖼 Art → Intro panels | Three panels shown above the story's start. |
 | **Outfits and outfit pictures** | A character's Images tab (switch Outfits on under 🖼 Art → Style & options) | Ottilie's festival coat (two pictures) and Joren's night work (one). The story prompt says when each is worn. |

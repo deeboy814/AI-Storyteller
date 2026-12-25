@@ -796,8 +796,9 @@ async def animate(provider: dict, still: bytes, prompt: str, size: tuple[int, in
             p["extra_positive"] = p["extra_negative"] = ""
     except ValueError:
         pass
-    await localrt.before_image(provider)
-    with localrt.hold():
+    await localrt.wait_for_text()
+    with localrt.hold(), localrt.drawing():
+        await localrt.before_image(provider)
         data = await _comfyui(p, prompt, negative if negative is not None else "static, still image, blurry, distorted, text, watermark", "portrait", [(still, sniff(still)[1])], None)
     if _stopped(JOB_STARTED.get()):
         raise ImageError("Stopped.")
@@ -816,12 +817,15 @@ async def generate(provider: dict, prompt: str, negative: str = "", shape: str =
     if _stopped(t0):
         raise ImageError("Stopped.")
     local = provider.get("type") == "comfyui"
+    held = drawing = None
     if local:
-        await localrt.before_image(provider)     # starts ComfyUI / makes room if the player turned that on (Settings -> Local models)
-    held = localrt.hold() if local else None
-    if held:
-        held.__enter__()       # never stopped by the idle timer while drawing (a slow first load can take minutes)
+        await localrt.wait_for_text()
+        held, drawing = localrt.hold(), localrt.drawing()       # never stopped by the idle timer while drawing (a slow first load can take minutes)
+        held.__enter__()
+        drawing.__enter__()
     try:
+        if local:
+            await localrt.before_image(provider)     # starts ComfyUI / makes room if the player turned that on (Settings -> Local models)
         data = await fn(provider, prompt, negative, shape, list(refs or []), seed)
         if local and provider.get("nsfw_maker") and refs and not provider.get("_video") and provider.get("check_faces", True):
             # A reference-picture maker sometimes draws the character twice (two heads): count the faces and redraw with another seed, up to twice
@@ -834,6 +838,7 @@ async def generate(provider: dict, prompt: str, negative: str = "", shape: str =
                 data = await fn(provider, prompt, negative, shape, list(refs or []), random.randint(0, 2**32 - 1))
     finally:
         if held:
+            drawing.__exit__(None, None, None)
             held.__exit__(None, None, None)
     if _stopped(t0):
         raise ImageError("Stopped.")

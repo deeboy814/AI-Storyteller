@@ -1,6 +1,6 @@
 // First start of a story: one pop-up for the choices that shape it (art style, which AI draws, adult content, who you play). It opens before anything else
 // that a new story asks (the stat points of a game-like story, the dice question), because those depend on who the player is. Shown once per story; every
-// answer can be changed later (🖼 Art, ⚙ Settings, 👤 Player).
+// answer can be changed later (🖼 Art, 📝 Story, 🧰 → Avatar).
 const SETUP_AV_FIELDS = [["name", "Name", 1], ["gender", "Gender", 1], ["age", "Age", 1], ["appearance", "Appearance", 2], ["personality", "Personality", 2], ["background", "Background", 3], ["abilities", "Abilities, stats and starting items", 3]];
 
 const storyNeedsSetup = () => !!story && !story.setup_done && !(story.turns || []).length;
@@ -21,19 +21,19 @@ async function maybeStorySetup() {
   ];
   const startStyle = own ? "__own" : (styles.find((x) => x.direction === (config.default_art_direction || "").trim()) || {}).id || (styles[0] || {}).id || "__custom";
   modal(`<h2>Set up “${esc(story.title)}”</h2>
-    <p class="hint">Four quick choices before you begin. Every one can be changed later (🖼 Art, ⚙ Settings, 👤 Player), so nothing here is final. Your character comes first because the story's stats and starting items are built around who you are.</p>
+    <p class="hint">Four quick choices before you begin. Every one can be changed later (🖼 Art, 📝 Story, 🧰 → Avatar), so nothing here is final. Your character comes first because the story's stats and starting items are built around who you are.</p>
     <h3>1. Who are you?</h3>
     <div class="suopts">
       ${hasAv ? `<label class="suopt"><input type="radio" name="suAv" value="story" ${modeDefault === "story" ? "checked" : ""}><span><b>${esc(ownSheet.name || "The story's own character")}</b> <small class="hint">the character this story already has</small></span></label>` : ""}
       ${lib.length ? `<label class="suopt"><input type="radio" name="suAv" value="lib"><span><b>One of my saved avatars</b> <select id="suLib" style="margin-left:6px">${lib.map((a) => `<option value="${esc(a.id)}">${esc((a.name || "Unnamed") + (a.tag ? ` · ${a.tag}` : ""))}</option>`).join("")}</select></span></label>` : ""}
       <label class="suopt"><input type="radio" name="suAv" value="blank" ${modeDefault === "blank" ? "checked" : ""}><span><b>A blank character</b> <small class="hint">starts filled in with clues from the story about what fits its world; keep them or write your own</small></span></label>
-      <label class="suopt"><input type="radio" name="suAv" value="skip"><span><b>Decide later</b> <small class="hint">uses the plain “you” until you fill in 👤 Player</small></span></label>
+      <label class="suopt"><input type="radio" name="suAv" value="skip"><span><b>Decide later</b> <small class="hint">uses the plain “you” until you fill in 🧰 → Avatar</small></span></label>
     </div>
     <div id="suSheet">
       <p class="hint"><b>Check your character before you start.</b> What is in the boxes is what the story gets: keep it or change any box. Your saved avatars are not changed by this.</p>
       <label class="chk top" id="suFillRow"><input type="checkbox" id="suFill"><span><b>Fill the blank sections with this story's clues</b><span class="hint">Sections the character already has keep their own text.</span></span></label>
       <div class="suclue" id="suFit"></div>
-      <div class="actions" style="justify-content:flex-start"><button type="button" id="suBuild" title="The helper AI writes real details for the empty and clue-filled boxes from the story prompt. Text from your avatar or typed by you stays. You can edit the result.">✨ Fill it in for me</button><span class="hint" id="suBuildNote"></span></div>
+      <div class="actions left"><button type="button" id="suBuild" title="The helper AI writes real details for the empty and clue-filled boxes from the story prompt. Text from your avatar or typed by you stays. You can edit the result.">✨ Fill it in for me</button><span class="hint" id="suBuildNote"></span></div>
       <img class="supic hidden" id="suPic" alt="Your character's picture">
       ${SETUP_AV_FIELDS.map(([k, l, r]) => `<div><label for="suav_${k}">${l} <small class="sutag" id="sutag_${k}"></small></label>${k === "name" ? `<input id="suav_${k}"><div class="hint" id="suNameHint"></div>` : `<textarea class="short${r === 1 ? " suone" : ""}" id="suav_${k}" rows="${r}"></textarea>`}</div>`).join("")}
     </div>
@@ -45,7 +45,7 @@ async function maybeStorySetup() {
     <div id="suPick"></div>
     <h3>4. Adult content</h3>
     <label class="chk top"><input type="checkbox" id="suNsfw" ${story.nsfw ? "checked" : ""}><span><b>Allow adult (18+) content</b><span class="hint">Lets the story and its pictures show explicit content between adult characters. Off keeps everything safe for work. Characters are always adults.</span></span></label>
-    <div class="actions sticky"><span class="hint" id="suNote"></span><span style="flex:1"></span><button id="suSkip">Skip setup</button><button class="primary" id="suGo">Start the story</button></div>`);
+    <div class="actions sticky"><span class="hint" id="suNote"></span><span class="grow"></span><button id="suSkip">Skip setup</button><button class="primary" id="suGo">Start the story</button></div>`);
 
   const picker = mountAIChooser($("suPick"), { initial: curModels, roles: ["images"] });
   const radio = (n) => (document.querySelector(`input[name="${n}"]:checked`) || {}).value;

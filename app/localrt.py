@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from . import store
+from . import localai, store
 
 _last = {"comfy": 0.0, "ollama": 0.0}
 _proc: subprocess.Popen | None = None
@@ -49,6 +49,52 @@ class hold:
 
 def busy() -> bool:
     return _held["n"] > 0
+
+
+_text = {"n": 0, "end": 0.0}      # local text calls being answered right now, and when the last one finished
+_drawing = {"n": 0}               # pictures being drawn right now (not whole jobs: a job also asks the text model things between its pictures)
+
+
+class writing:
+    """`with localrt.writing():` around a call to a local text model, so that a picture does not take its memory away meanwhile."""
+    def __enter__(self):
+        _text["n"] += 1
+
+    def __exit__(self, *a):
+        _text["n"] = max(0, _text["n"] - 1)
+        _text["end"] = time.time()
+
+
+class drawing:
+    """`with localrt.drawing():` around one picture: local text calls wait until it is done."""
+    def __enter__(self):
+        _drawing["n"] += 1
+
+    def __exit__(self, *a):
+        _drawing["n"] = max(0, _drawing["n"] - 1)
+
+
+def one_at_a_time(cfg: dict) -> bool:
+    """Pictures and text take turns on the graphics card: the app manages the text models, and the card is too small to hold both at once."""
+    return bool(cfg.get("rt_text") and cfg.get("rt_swap", True)) and small_card()
+
+
+_card = {"gb": 0.0}
+
+
+def small_card() -> bool:
+    _card["gb"] = _card["gb"] or vram().get("total_gb") or 0.0
+    return 0 < _card["gb"] < 24
+
+
+async def wait_for_text() -> None:
+    """Before a picture: the helpers that run after a reply go first. Unloaded in between, they would load the text model straight back while the picture is
+    drawn, and one of the two would run out of video memory. Returns at once when another picture is being drawn already."""
+    if not one_at_a_time(_cfg()):
+        return
+    until = time.time() + 180
+    while time.time() < until and not _drawing["n"] and (_text["n"] or time.time() - _text["end"] < 2.5):
+        await asyncio.sleep(0.5)
 
 
 async def comfy_working(cfg: dict | None = None) -> bool:
@@ -94,7 +140,7 @@ async def ollama_loaded(cfg: dict | None = None) -> list[dict]:
     try:
         async with httpx.AsyncClient(timeout=3) as c:
             r = await c.get(_base(cfg, "text", "ollama") + "/api/ps")
-            return [{"name": m["name"], "size_gb": round((m.get("size_vram") or m.get("size", 0)) / 1024**3, 1), "expires": m.get("expires_at", "")}
+            return [{"share": (m.get("size_vram") or 0) / (m.get("size") or 1), "name": m["name"], "ctx": m.get("context_length") or 0, "size_gb": round((m.get("size_vram") or m.get("size", 0)) / 1024**3, 1), "expires": m.get("expires_at", "")}
                     for m in r.json().get("models", [])]
     except Exception:
         return []
@@ -109,12 +155,13 @@ async def ollama_unload(name: str, cfg: dict | None = None) -> None:
         pass
 
 
-async def ollama_load(name: str, cfg: dict | None = None) -> None:
+async def ollama_load(name: str, cfg: dict | None = None, ctx: int = 0) -> None:
     cfg = cfg or _cfg()
+    ctx = ctx or localai.window(cfg, {"type": "ollama"}, name)
     try:
         async with httpx.AsyncClient(timeout=300) as c:   # an empty request just loads the model; num_ctx must match chat requests or Ollama reloads
             await c.post(_base(cfg, "text", "ollama") + "/api/generate",
-                         json={"model": name, "keep_alive": cfg.get("keep_alive", "30m"), "options": {"num_ctx": cfg.get("num_ctx", 8192)}})
+                         json={"model": name, "keep_alive": cfg.get("keep_alive", "30m"), "options": {"num_ctx": ctx, **localai.whole(name, ctx)}})
         touch("ollama")
     except Exception:
         pass
@@ -249,7 +296,10 @@ async def select(needed_models: list[str], needs_comfy: bool) -> dict:
     if cfg.get("rt_comfy"):
         if needs_comfy:
             touch("comfy")
-            if not await comfy_up(cfg):
+            # A local narrator on the same card: ComfyUI is started by the first picture instead (before_image). Even idle it holds enough video memory to push
+            # part of a model that just fits onto the processor, which halves its writing speed.
+            shared = bool(needed_models) and small_card()
+            if not shared and not await comfy_up(cfg):
                 asyncio.create_task(comfy_start(cfg))
                 did["comfy"] = "starting"
         elif await comfy_up(cfg):
@@ -266,17 +316,148 @@ async def select(needed_models: list[str], needs_comfy: bool) -> dict:
 
 
 async def before_image(provider: dict) -> None:
-    """Called before every local picture: start ComfyUI if needed, and make room by unloading the text model if video memory is short."""
+    """Called before every local picture: make room by unloading the text model if video memory is short, and start ComfyUI if needed."""
     cfg = _cfg()
-    if cfg.get("rt_comfy") and not await comfy_up(cfg):
-        if not await comfy_start(cfg):
-            return
     if cfg.get("rt_text") and cfg.get("rt_swap", True):
         v = vram()
         if v and v["free_gb"] < 8:
-            for m in await ollama_loaded(cfg):
+            models = await ollama_loaded(cfg)
+            for m in models:
                 await ollama_unload(m["name"], cfg)
+            for _ in range(24 if models else 0):      # Ollama answers before the memory is really free, and a picture started in that second fails for lack of it
+                if (vram().get("free_gb") or 99) - v["free_gb"] > 0.6 * sum(m["size_gb"] for m in models):
+                    break
+                await asyncio.sleep(0.5)
+    if cfg.get("rt_comfy") and not await comfy_up(cfg):
+        if not await comfy_start(cfg):
+            return
     touch("comfy")
+
+
+_closing = {"on": False}
+_reloaded: dict[str, float] = {}      # model -> when it was last loaded again to get it off the processor
+_no_whole: set[tuple[str, int]] = set()      # (model, window) that did not go on the card whole this time the app runs
+
+
+async def _can_seat(model: str, cfg: dict) -> str:
+    """Part of this model is on the processor, where it makes every reply two or more times slower, and stays there until it is loaded again. Is that worth it?
+    "again": there is room now (whatever took the space is gone). "whole": Ollama keeps a generous reserve, so with a browser open it moves a few layers off the
+    card although the model would still just fit: it can be told to put all of it there. "": leave it."""
+    here = next((m for m in await ollama_loaded(cfg) if m["name"] == model), None)
+    if not here or not 0 < here["share"] < 0.985:
+        return ""
+    spare = (vram().get("free_gb") or 0) - (here["size_gb"] / here["share"] - here["size_gb"])
+    enough = here["share"] >= 0.9 and localai.facts(model).get("tight") is False      # one that never fits completely is only worth it when much of it is off the card
+    if spare > 0.5 and not enough and time.time() - _reloaded.get(model, 0) > 600:
+        return "again"
+    return "whole" if spare > -0.1 and here["ctx"] and (model, here["ctx"]) not in _no_whole and not localai.whole(model, here["ctx"]) else ""
+
+
+async def _seat(model: str, cfg: dict, how: str) -> None:
+    here = next((m for m in await ollama_loaded(cfg) if m["name"] == model), None)
+    ctx = here["ctx"] if here else 0
+
+    async def again():
+        await ollama_unload(model, cfg)
+        await asyncio.sleep(1)
+        await ollama_load(model, cfg, ctx)
+        return next((m for m in await ollama_loaded(cfg) if m["name"] == model), None)
+    if how == "again":
+        _reloaded[model] = time.time()
+        await again()
+        if await _can_seat(model, cfg) != "whole":
+            return
+    localai.learn(model, whole=ctx)
+    now = await again()
+    if not now or now["share"] < 0.985 or (vram().get("free_gb") or 0) < 0.35:       # too tight: other programs need some room as well
+        _no_whole.add((model, ctx))
+        localai.learn(model, whole=None)
+        await again()
+
+
+async def _close_comfy(model: str, cfg: dict, loaded: bool, tight) -> None:
+    if loaded:
+        await ollama_unload(model, cfg)
+    await comfy_stop(cfg)                    # even idle it holds a few hundred megabytes; the next picture starts it again
+    await ollama_load(model, cfg)
+    how = await _can_seat(model, cfg)
+    if how:
+        await _seat(model, cfg, how)
+    if tight is None:
+        now = next((m for m in await ollama_loaded(cfg) if m["name"] == model), None)
+        if now:
+            localai.learn(model, tight=now["share"] >= 0.985)
+
+
+async def before_text(model: str, cfg: dict | None = None, wait: float = 120, helper: bool = False):
+    """Called before a local model writes: give it back the video memory a picture was using. ComfyUI keeps its picture model loaded after drawing, and Ollama
+    then puts most of the text model on the processor, where it stays (and writes many times slower) until it is loaded again. A picture that is still being
+    drawn is waited for (only that one: between the pictures of a longer job the text gets its turn). Yields a word for the page when there is something to
+    wait for. helper: called from inside a counted text call (`writing`)."""
+    cfg = cfg or _cfg()
+    if not (cfg.get("rt_text") or cfg.get("rt_comfy")) or not cfg.get("rt_swap", True) or not small_card():
+        return
+    until = time.time() + wait
+    if _drawing["n"]:                        # also while ComfyUI is still starting for it
+        yield "drawing"
+        while time.time() < until and _drawing["n"]:
+            await asyncio.sleep(0.3)
+    if not await comfy_up(cfg):
+        if cfg.get("rt_text") and not _closing["on"] and _text["n"] <= (1 if helper else 0) and (how := await _can_seat(model, cfg)):
+            yield "loading"
+            _closing["on"] = True
+            try:
+                await _seat(model, cfg, how)
+            finally:
+                _closing["on"] = False
+        return
+
+    async def taken() -> bool:
+        return bool(_drawing["n"]) or await comfy_working(cfg)
+    if await taken():
+        yield "drawing"
+        while time.time() < until and await taken():
+            await asyncio.sleep(0.5)
+        if await taken():
+            return
+    here = next((m for m in await ollama_loaded(cfg) if m["name"] == model), None)
+    ours = bool(cfg.get("rt_comfy") and _proc and _proc.poll() is None)      # only a ComfyUI the app started itself is ever closed here
+    tight = localai.facts(model).get("tight")        # True: this model only fits when ComfyUI is closed; False: it does not fit then either
+    close = ours and tight is not False and (bool(tight) if not here else here["share"] < 0.985)
+    if here and here["share"] >= (0.985 if close else 0.88):
+        return                               # already loaded where it belongs
+    if close:
+        if here and _text["n"] > (1 if helper else 0):
+            return                           # another call is being answered: not now
+        yield "loading"
+        if _closing["on"]:                   # another call is already seeing to it
+            while _closing["on"] and time.time() < until:
+                await asyncio.sleep(0.5)
+            return
+        _closing["on"] = True
+        try:
+            await _close_comfy(model, cfg, bool(here), tight)
+        finally:
+            _closing["on"] = False
+        return
+    v = vram()
+    if not v:
+        return
+    if not here and v["free_gb"] > v["total_gb"] - 3:
+        return                               # ComfyUI has let go of the card by itself
+    await comfy_free(cfg)
+    for _ in range(12):                      # ComfyUI lets go a moment later
+        await asyncio.sleep(0.5)
+        now = vram()
+        if now and now["free_gb"] - v["free_gb"] > 1:
+            break
+    else:
+        if here:                             # nothing to gain: the model is simply bigger than the card
+            return
+    if here:
+        await ollama_unload(model, cfg)      # loaded partly on the processor: load it again now that there is room
+        await asyncio.sleep(1)
+    yield "loading"
 
 
 async def free_all(force: bool = False) -> dict:

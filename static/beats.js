@@ -11,7 +11,7 @@ async function showBeats() {
   let v; try { v = await api(`/stories/${sid}/beats`); } catch (e) { alert(e.message); return; }
   const showing = (id) => beatAll || beatShown.has(id);
   const card = (it) => `<div class="beat s-${it.status}" data-id="${esc(it.id)}">
-      <div class="bhead"><span class="bwhen">${esc(it.when)}</span><span class="bstat">${BEAT_STATUS[it.status] || ""}${it.status === "off" && it.why ? " · " + esc(it.why) : ""}${it.field === "clock" && it.status === "waiting" && !v.clock.on ? " · the world clock is off" : ""}</span><span style="flex:1"></span>
+      <div class="bhead"><span class="bwhen">${esc(it.when)}</span><span class="bstat">${BEAT_STATUS[it.status] || ""}${it.status === "off" && it.why ? " · " + esc(it.why) : ""}${it.field === "clock" && it.status === "waiting" && !v.clock.on ? " · the world clock is off" : ""}</span><span class="grow"></span>
         <button class="mini" data-a="eye" title="Show or hide this event">${showing(it.id) ? "🙈" : "👁"}</button><button class="mini" data-a="edit" title="Edit this event">✏️</button><button class="mini" data-a="del" title="Delete this event">🗑️</button></div>
       <div class="spoil ${showing(it.id) ? "on" : ""}" data-a="eye" title="Tap to show or hide"><b>${esc(it.title)}</b><div>${esc(it.text)}</div></div>
       <div class="bacts">${it.status === "off" ? `<button class="mini" data-a="reset">Switch on</button>` : it.status === "waiting" || it.status === "notrigger" ? `<button class="mini" data-a="skip">Skip it</button>` : `<button class="mini" data-a="reset">Send again when due</button>`}
@@ -21,14 +21,14 @@ async function showBeats() {
     <div class="grid2"><div><label class="chk"><input type="checkbox" id="bOn" ${v.on ? "checked" : ""}> Use story beats</label>
       <label class="chk" title="Also tell the narrator, hidden, what comes next, so the story leads toward it and does not drift"><input type="checkbox" id="bLook" ${v.lookahead ? "checked" : ""}> Tell the narrator what is coming up (hidden)</label></div>
       <div><label>Keep reminding the narrator for <input id="bHold" type="number" min="1" max="12" value="${v.hold}" style="width:64px"> moves after an event starts</label></div></div>
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="bRead" title="Ask the AI to read the story prompt again for scheduled events. New ones are added; ones you edited and ones you made are never touched.">🔍 Read the story prompt</button><button id="bAll">${beatAll ? "🙈 Hide all" : "👁 Show all (spoilers)"}</button><button id="bAdd">＋ Add an event</button><button id="bLore" title="World facts sent to the narrator only when their trigger words come up">📚 Lore…</button><span class="hint" id="bMsg">${v.running ? "Reading the story prompt…" : ""}</span></div>
-    ${v.error ? `<p class="hint" style="color:var(--bad,#e66)">Could not read the prompt: ${esc(v.error)}</p>` : ""}
+    <div class="actions left"><button id="bRead" title="Ask the AI to read the story prompt again for scheduled events. New ones are added; ones you edited and ones you made are never touched.">🔍 Read the story prompt</button><button id="bAll">${beatAll ? "🙈 Hide all" : "👁 Show all (spoilers)"}</button><button id="bAdd">＋ Add an event</button><button id="bLore" title="World facts sent to the narrator only when their trigger words come up">📚 Lore…</button><span class="hint" id="bMsg">${v.running ? "Reading the story prompt…" : ""}</span></div>
+    ${v.error ? `<p class="hint bad">Could not read the prompt: ${esc(v.error)}</p>` : ""}
     <div id="bList">${v.items.map(card).join("") || `<p class="hint">${v.running ? "Reading the story prompt for key events…" : v.extracted ? "No scheduled events were found in the story prompt. Add your own with ＋." : "Not read yet. Press 🔍 to read the story prompt."}</p>`}</div>
     <h3 style="margin:14px 0 4px">🔒 Day locks</h3>
     <p class="hint">A fixed schedule the story must keep: while the condition holds (for example <b>Phase</b> is <b>Selection</b>) the narrator is told not to skip time, and if the day changes anyway the app puts it back.</p>
-    <div id="bLocks">${(v.locks || []).map((lk) => `<div class="beat ${lk.active ? "s-active" : "s-waiting"}" data-lk="${esc(lk.id)}"><div class="bhead"><span class="bwhen">${esc(lk.title)} · ${esc(lk.when)}</span><span class="bstat">${lk.off ? "Off" : lk.active ? "Holding now" : "Not holding"}</span><span style="flex:1"></span><button class="mini" data-l="off">${lk.off ? "Switch on" : "Switch off"}</button><button class="mini" data-l="del">🗑️</button></div></div>`).join("") || `<p class="hint">No locks yet.</p>`}</div>
-    <div class="actions" style="justify-content:flex-start"><button id="bAddLock">＋ Add a day lock</button></div>
-    <div class="actions"><span style="flex:1"></span><button class="primary" id="bClose">Close</button></div>`);
+    <div id="bLocks">${(v.locks || []).map((lk) => `<div class="beat ${lk.active ? "s-active" : "s-waiting"}" data-lk="${esc(lk.id)}"><div class="bhead"><span class="bwhen">${esc(lk.title)} · ${esc(lk.when)}</span><span class="bstat">${lk.off ? "Off" : lk.active ? "Holding now" : "Not holding"}</span><span class="grow"></span><button class="mini" data-l="off">${lk.off ? "Switch on" : "Switch off"}</button><button class="mini" data-l="del">🗑️</button></div></div>`).join("") || `<p class="hint">No locks yet.</p>`}</div>
+    <div class="actions left"><button id="bAddLock">＋ Add a day lock</button></div>
+    <div class="actions"><span class="grow"></span><button class="primary" id="bClose">Close</button></div>`);
   $("bClose").onclick = closeModal;
   const saveLocks = async (list) => { try { await api(`/stories/${sid}/beats/locks`, { method: "PUT", body: list.map((l) => ({ id: l.id, title: l.title, field: l.field, op: l.op, value: l.value, off: !!l.off })) }); showBeats(); } catch (e) { alert(e.message); } };
   $("bAddLock").onclick = () => lockForm(v, saveLocks);
@@ -77,11 +77,11 @@ function beatForm(v, it) {
       <div><label>Value</label><input id="eV" value="${esc(it && kind !== "next" ? it.value : "")}" placeholder="e.g. 7"></div></div>
     <div id="eClock" class="hidden"><div class="grid2"><div><label for="eCK">Time of day</label><select id="eCK">${PART_HOURS.map(([p, h]) => `<option value="${p}" ${kind === "clock" ? (it.value === p ? "selected" : "") : p === "night" ? "selected" : ""}>When it is ${p} (${h})</option>`).join("")}<option value="at" ${atTime ? "selected" : ""}>At a set time…</option></select></div>
       <div id="eAtBox"><label for="eAt">Time</label><input id="eAt" type="time" value="${esc(atTime ? it.value : "21:00")}"></div></div>
-      <p class="hint">${v.clock.on ? `Uses the story's world clock (now ${esc(v.clock.now)}, ${esc(v.clock.part)}). A part of day starts the event on your first move during it. A set time starts it when the clock next reaches or passes it, so a time already gone today waits for tomorrow. It happens once.` : "<b>The world clock is off for this story</b>, so this event will wait. Turn it on in 📝 Story → Story → Options → World clock."}</p></div>
+      <p class="hint">${v.clock.on ? `Uses the story's world clock (now ${esc(v.clock.now)}, ${esc(v.clock.part)}). A part of day starts the event on your first move during it. A set time starts it when the clock next reaches or passes it, so a time already gone today waits for tomorrow. It happens once.` : "<b>The world clock is off for this story</b>, so this event will wait. Turn it on in 📝 Story → ⚙ Story settings → World clock."}</p></div>
     <label title="Chain steps in order: this event only goes out on a later move than the one it follows. With 'No trigger yet' above, it simply follows the previous step on the next move.">Only after this event has started (optional)</label>
     <select id="eAfter"><option value="">No: use the trigger above only</option>${v.items.filter((x) => !it || x.id !== it.id).map((x) => `<option value="${esc(x.id)}" ${it && it.after === x.id ? "selected" : ""}>${esc(x.title)}</option>`).join("")}</select>
     <div id="eTurn" class="hidden"><label>Move number (the Nth move you send)</label><input id="eN" type="number" min="1" value="${esc(it && kind === "turn" ? it.value : v.next_move + 1)}"></div>
-    <div class="actions"><button id="eCancel">Cancel</button><span style="flex:1"></span><button class="primary" id="eSave">Save</button></div><div class="hint" id="eMsg"></div>`);
+    <div class="actions"><button id="eCancel">Cancel</button><span class="grow"></span><button class="primary" id="eSave">Save</button></div><div class="hint" id="eMsg"></div>`);
   const sync = () => { const k = $("eK").value; $("eField").classList.toggle("hidden", k !== "field"); $("eTurn").classList.toggle("hidden", k !== "turn"); $("eClock").classList.toggle("hidden", k !== "clock"); $("eAtBox").classList.toggle("hidden", $("eCK").value !== "at"); };
   $("eK").onchange = $("eCK").onchange = sync; sync();
   $("eCancel").onclick = () => showBeats();
@@ -101,14 +101,14 @@ function beatForm(v, it) {
 function lockForm(v, save) {
   const fl = v.fields.filter((f) => ["status", "text", "number", "slider"].includes(f.kind));
   if (!fl.length) return alert("This story has no side-panel value to base a lock on yet. Add a tracker (for example a Phase status) first.");
-  modal(`<h2>Add a day lock</h2>
+  modal(`<h2>📅 Add a day lock</h2>
     <label>Name</label><input id="lT" maxlength="60" value="Selection never skips a day">
     <label>Hold the day while…</label>
     <div class="grid2"><div><label>Side-panel value</label><select id="lF">${fl.map((x) => `<option value="${esc(x.id)}">${esc(x.label)}${x.now != null && x.now !== "" ? " (now: " + esc(String(x.now)) + ")" : ""}</option>`).join("")}</select></div>
       <div><label>Comparison</label><select id="lO"><option value="=">is / contains (text)</option><option value=">=">reaches or passes (number)</option></select></div>
       <div><label>Value</label><input id="lV" placeholder="e.g. Selection"></div></div>
     <p class="hint">Needs a tracker called <b>Day</b> to hold. The in-world weekday and clock kept by the app are held too.</p>
-    <div class="actions"><button id="lCancel">Cancel</button><span style="flex:1"></span><button class="primary" id="lSave">Save</button></div>`);
+    <div class="actions"><button id="lCancel">Cancel</button><span class="grow"></span><button class="primary" id="lSave">Save</button></div>`);
   $("lCancel").onclick = () => showBeats();
   $("lSave").onclick = () => { if (!$("lV").value.trim()) return alert("Say which value turns the lock on."); save([...(v.locks || []), { title: $("lT").value, field: $("lF").value, op: $("lO").value, value: $("lV").value }]); };
 }

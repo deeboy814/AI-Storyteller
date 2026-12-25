@@ -17,7 +17,7 @@ async function turnAction(act, i) {
   }
   if (act === "edit") {
     modal(`<h2>Edit ${t.role === "user" ? "your move" : "the narrator's reply"}</h2><textarea id="eTxt" style="min-height:300px">${esc(t.text)}</textarea>
-      <p class="hint">The change is used from the next turn on. If this turn is already in the memory summary, edit the summary too (🧠).</p>
+      <p class="hint">The change is used from the next turn on. If this turn is already in the memory summary, edit the summary too (📝 Story → Memory).</p>
       ${(t.versions || []).length ? `<details><summary class="hint">Earlier versions (${t.versions.length})</summary>${t.versions.map((v, k) => `<div class="aiBox"><small class="muted">${new Date(v.ts * 1000).toLocaleString()}</small><div class="hint">${esc(v.text.slice(0, 300))}${v.text.length > 300 ? "…" : ""}</div><button data-ver="${k}">Put this version in the box</button></div>`).join("")}</details>` : ""}
       <div class="actions"><button id="mClose">Cancel</button><button class="primary" id="eSave">Save</button></div>`);
     $("mClose").onclick = closeModal;
@@ -33,25 +33,14 @@ async function turnAction(act, i) {
     } catch (e) { alert(e.message); }
     return;
   }
-  if (act === "alt") {
-    const cur = (t.model || "").replace("/", "|");
-    modal(`<h2>Retry this reply with a different AI</h2><p class="hint">Your move is sent again; the current reply is discarded. Last written by ${esc(t.model || "?")}.</p>
-      <select id="aModel" style="width:100%">${models.map((m) => `<option value="${esc(m.provider)}|${esc(m.model)}" ${cur === m.provider + "|" + m.model ? "selected" : ""}>${esc(m.provider_name)}: ${esc(m.model)}</option>`).join("")}</select>
-      <textarea id="aNote" rows="2" style="margin-top:8px" placeholder="Optional: what should change? (sent along with the retry, not saved)"></textarea>
-      ${KEEP_HTML}
-      <div class="actions"><button id="mClose">Cancel</button><button class="primary" id="aGo">Retry</button></div>`);
-    $("mClose").onclick = closeModal;
-    restoreKeepTicks();
-    $("aGo").onclick = () => retryTurn($("aModel").value, $("aNote").value.trim());
-    return;
-  }
+  if (act === "alt") { showRetry((t.model || "").replace("/", "|")); return; }
   if (act === "prev" || act === "next") {
     try { story = await api(`/stories/${story.id}/turns/${i}/attempt-step?dir=${act === "next" ? 1 : -1}`, { method: "POST" }); renderNarrativeKeepScroll(); renderSidebar(); } catch (e) { alert(e.message); }
     return;
   }
   if (act === "tries") {
     const short = (x) => esc((x.text || "").replace(/\[\[[^\]]*\]\]|[*_#>`]/g, " ").replace(/\s+/g, " ").trim().slice(0, 360)) + "…";
-    modal(`<h2>Attempts at this reply</h2><p class="hint">All earlier attempts are saved on this computer. Pick one to swap it in; the current reply is kept as an attempt. Side-panel changes, new characters and card events follow the reply you pick.</p>
+    modal(`<h2>🔄 Attempts at this reply</h2><p class="hint">All earlier attempts are saved on this computer. Pick one to swap it in; the current reply is kept as an attempt. Side-panel changes, new characters and card events follow the reply you pick.</p>
       <div class="aiBox"><b>Current</b> <small>${esc(t.model || "")}</small><div class="hint">${short(t)}</div></div>
       ${t.attempts.map((x, k) => `<div class="aiBox"><b>Attempt ${k + 1}</b> <small>${esc(x.model || "")}</small><div class="hint">${short(x)}</div><button data-use="${k}">Use this one</button></div>`).join("")}
       <div class="actions"><button id="mClose">Close</button></div>`);
@@ -250,7 +239,7 @@ async function showVoices() {
     + `<optgroup label="Browser voices">${vs.map((v) => `<option value="${esc(v.name)}" ${v.name === sel ? "selected" : ""}>${esc(v.name)} (${esc(v.lang)})</option>`).join("")}</optgroup>`;
   const narrOpts = (sel) => opts(sel || (pv.length ? "piper:" + pv[0] : "")).replace('<option value="">(same as narrator)</option>', "");
   modal(`<h2>🔊 Read-aloud voices</h2><p class="hint">Speech is made on this computer, so nothing is sent anywhere. Voices are saved on this device. Speaker lines (<code>**Name** | "…"</code>) use that character's voice; everything else uses the narrator.</p>
-    ${noLang ? `<p class="hint" style="color:var(--danger)">Your computer has no ${lang0.toUpperCase()} voice installed, so speech will sound garbled. Install a neural voice below, or on Linux install a system voice with <code>sudo apt install speech-dispatcher espeak-ng</code>, then restart the browser.</p>` : ""}
+    ${noLang ? `<p class="hint bad">Your computer has no ${lang0.toUpperCase()} voice installed, so speech will sound garbled. Install a neural voice below, or on Linux install a system voice with <code>sudo apt install speech-dispatcher espeak-ng</code>, then restart the browser.</p>` : ""}
     <details class="aiBox" ${pv.length ? "" : "open"}><summary><b>Neural voices</b> <span class="hint">${pv.length ? pv.length + " installed" : "optional download: natural-sounding speech"}</span></summary>
       <p class="hint">Natural-sounding voices from the free Piper project. They run on this computer (no account, no cost). ${ps && ps.engine ? "The voice engine is installed." : "The first voice also installs the voice engine (about 35 MB from PyPI)."} Each voice is one download of about 63 MB from the Piper voices collection on Hugging Face, kept in the app's data/voices folder.</p>
       ${ps ? `<div class="row" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><select id="pvPick">${ps.catalog.filter((c) => !c.installed).map((c) => `<option value="${esc(c.id)}">${esc(c.name)} (${c.mb} MB)</option>`).join("")}<option value="__other">Another Piper voice…</option></select><button id="pvGet">Download</button><span class="hint" id="pvMsg">${esc(ps.busy || "")}</span></div>
@@ -258,7 +247,7 @@ async function showVoices() {
     </details>
     <label>Speed</label><input id="vRate" type="number" step="0.1" min="0.5" max="2" value="${+localStorage.getItem("ttsRate") || 1}">
     <div class="chkgrid" style="grid-template-columns:1fr 2fr">${names.map((n) => `<label>${esc(n)}</label><select data-v="${esc(n)}">${n === "narrator" ? narrOpts(cur[n]) : opts(cur[n])}</select>`).join("")}</div>
-    <div class="actions"><button id="vAuto">Give each character a different voice</button><button id="vTest">Test narrator</button><span style="flex:1"></span><button id="mClose">Close</button><button class="primary" id="vSave">Save</button></div>`);
+    <div class="actions"><button id="vAuto">Give each character a different voice</button><button id="vTest">Test narrator</button><span class="grow"></span><button id="mClose">Close</button><button class="primary" id="vSave">Save</button></div>`);
   $("mClose").onclick = () => { ttsStop(); closeModal(); };
   const keep = () => { const v = {}; document.querySelectorAll("[data-v]").forEach((s) => { if (s.value) v[s.dataset.v] = s.value; }); saveVoices(v); localStorage.setItem("ttsRate", $("vRate").value); };
   $("vTest").onclick = async () => {
@@ -295,7 +284,7 @@ async function runPromptTest(body, modelChoice) {
     out.innerHTML = `<div class="aiBox"><b>${r.verdict === "good" ? "✓ No problems found" : r.verdict === "issues" ? "⚠ Problems found" : "Check finished"}</b> <small>(reply by ${esc(r.model)})</small>
       ${(r.findings || []).map((f) => `<div class="hint" style="color:${sev[f.severity] || "inherit"}"><b>${esc(f.severity || "")}</b>: ${esc(f.issue)}<br>→ ${esc(f.suggestion || "")}</div>`).join("")}
       <details><summary>Show the sample reply</summary><div style="max-height:260px;overflow:auto">${md(r.reply)}</div></details></div>`;
-  } catch (e) { out.innerHTML = `<p class="hint" style="color:var(--danger)">${esc(e.message)}</p>`; }
+  } catch (e) { out.innerHTML = `<p class="hint bad">${esc(e.message)}</p>`; }
 }
 
 // ---------- model comparison ----------
@@ -303,10 +292,10 @@ function showCompare() {
   if (!story) return;
   const opt = (sel) => models.map((m) => `<option value="${esc(m.provider)}|${esc(m.model)}" ${sel === m.provider + "|" + m.model ? "selected" : ""}>${esc(m.provider_name)}: ${esc(m.model)}</option>`).join("");
   const cur = story.models && story.models.story ? story.models.story.provider + "|" + story.models.story.model : $("modelSelect").value;
-  modal(`<h2>Compare two AIs on your next move</h2><p class="hint">Both get exactly what a real turn would send. Nothing is saved until you press “Use this reply”. Online models cost real money; each side is logged in 💲 Usage.</p>
+  modal(`<h2>⚖ Compare two AIs on your next move</h2><p class="hint">Both get exactly what a real turn would send. Nothing is saved until you press “Use this reply”. Online models cost real money; each side is logged in 💲 Usage.</p>
     <label>Your move</label><textarea id="cText" style="min-height:70px">${esc($("input").value)}</textarea>
     <div class="grid2"><div><label>A</label><select id="cA">${opt(cur)}</select></div><div><label>B</label><select id="cB">${opt("")}</select></div><div></div></div>
-    <div class="actions" style="justify-content:flex-start"><button class="primary" id="cGo">Run both</button></div><div id="cOut"></div>
+    <div class="actions left"><button class="primary" id="cGo">Run both</button></div><div id="cOut"></div>
     <div class="actions"><button id="mClose">Close</button></div>`);
   $("mClose").onclick = closeModal;
   if ($("cB").options.length > 1) $("cB").selectedIndex = Math.min(1, $("cB").options.length - 1);
@@ -317,14 +306,14 @@ function showCompare() {
     try {
       const r = await api(`/stories/${story.id}/compare`, { method: "POST", body: { text, frame, a: spec($("cA").value), b: spec($("cB").value) } });
       const col = (x, k) => `<div class="cmpcol"><b>${esc(x.provider)}: ${esc(x.model)}</b><br><small>${x.error ? "" : `${x.seconds}s · ${(x.usage.output || 0)} tokens out · ${x.cost == null ? "cost unknown" : "≈ $" + x.cost.toFixed(4)}`}</small>
-        <div class="cmpbody">${x.error ? `<p class="hint" style="color:var(--danger)">${esc(x.error)}</p>` : md(x.reply)}</div>${x.error ? "" : `<button class="primary" data-use="${k}">Use this reply</button>`}</div>`;
+        <div class="cmpbody">${x.error ? `<p class="hint bad">${esc(x.error)}</p>` : md(x.reply)}</div>${x.error ? "" : `<button class="primary" data-use="${k}">Use this reply</button>`}</div>`;
       $("cOut").innerHTML = `<div class="cmpgrid">${col(r.a, "a")}${col(r.b, "b")}</div>`;
       $("cOut").querySelectorAll("[data-use]").forEach((b) => b.onclick = async () => {
         const x = r[b.dataset.use];
         story = await api(`/stories/${story.id}/compare/apply`, { method: "POST", body: { text, frame, raw: x.raw, provider: x.provider, model: x.model } });
         $("input").value = ""; closeModal(); renderAll(); refreshArtSuggestions();
       });
-    } catch (err) { $("cOut").innerHTML = `<p class="hint" style="color:var(--danger)">${esc(err.message)}</p>`; }
+    } catch (err) { $("cOut").innerHTML = `<p class="hint bad">${esc(err.message)}</p>`; }
     e.target.disabled = false;
   };
 }
@@ -332,7 +321,7 @@ function showCompare() {
 // ---------- export & share ----------
 function showExport() {
   if (!story) return;
-  modal(`<h2>Export &amp; backups: “${esc(story.title)}”</h2>
+  modal(`<h2>📤 Export &amp; backups: “${esc(story.title)}”</h2>
     <div class="aiBox"><b>Plain text</b><div class="hint">Every turn as a text file.</div><button id="xText">Download .txt</button></div>
     <div class="aiBox"><b>Illustrated page</b><div class="hint">One self-contained web page with the story, pictures and your cover, ready to print or save as PDF from the browser (Ctrl+P). Pictures are shrunk to keep the file small.</div>
       <label class="chk"><input type="checkbox" id="xStatus"> Include status panels</label><button id="xHtml">Build page</button> <span class="hint" id="xProg"></span></div>
@@ -437,10 +426,10 @@ async function maybeAskDice(tries = 0) {
       Choose how you want them (you can change this later in ⚡ → 🎲).</p>
     <label>Game difficulty <select id="dcScale">${Object.entries(d.scales).map(([k, v]) => `<option value="${esc(k)}" ${k === d.suggested_scale ? "selected" : ""}>${esc(v.label)}</option>`).join("")}</select></label>
     <div class="hint" id="dcScaleHint"></div>
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap">
+    <div class="actions left">
       <button class="primary" id="dcAuto">${d.prompt_calls_for_checks ? "Keep automatic dice" : "Turn on automatic dice"}</button>
       <button id="dcMan">Only when I press 🎲</button><button id="dcOff">No dice</button></div>
-    <div class="hint" id="dcMsg">${d.prompt_calls_for_checks ? "" : "Automatic also adds a short dice rule to the story prompt (you can edit it in ✏️ Edit story)."}</div>`);
+    <div class="hint" id="dcMsg">${d.prompt_calls_for_checks ? "" : "Automatic also adds a short dice rule to the story prompt (you can edit it under 📝 Story)."}</div>`);
   const answer = (mode) => async () => {
     try { await api(`/stories/${sid}/dice/offer`, { method: "POST", body: { mode, scale: $("dcScale").value } }); story = await api(`/stories/${sid}`); } catch (e) { $("dcMsg").textContent = e.message; return; }
     closeModal(); renderAll(false);
@@ -461,7 +450,7 @@ async function diceForm() {
     <label>Difficulty <select id="dDiff">${Object.entries(d.difficulties).map(([k, v]) => `<option value="${esc(k)}" ${k === d.difficulty ? "selected" : ""}>${esc(k)} (${v})</option>`).join("")}</select></label>
     <label>Dice <select id="dAdv"><option value="">one d20</option><option value="adv">advantage (best of two)</option><option value="dis">disadvantage (worst of two)</option></select></label>
     <button class="primary" id="dGo">🎲 Roll and send</button></div>
-    <div class="hint">Your move is whatever is in the box (or “I attempt it.”). Result = d20 + the stat's bonus against the difficulty; the app rolls, so the narrator cannot fudge it. Automatic rolls and the game difficulty (<b>${esc((d.scales[d.scale] || {}).label || d.scale)}</b>) are set in 📝 Story → Story → Options.</div>
+    <div class="hint">Your move is whatever is in the box (or “I attempt it.”). Result = d20 + the stat's bonus against the difficulty; the app rolls, so the narrator cannot fudge it. Automatic rolls and the game difficulty (<b>${esc((d.scales[d.scale] || {}).label || d.scale)}</b>) are set in 📝 Story → ⚙ Story settings.</div>
 </div>`;
   $("dGo").onclick = async () => {
     if (busy) return;

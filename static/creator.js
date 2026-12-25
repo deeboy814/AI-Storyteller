@@ -18,29 +18,18 @@ async function showStoryForm(s) {
   const D = {   // the draft
     title: s ? s.title : "", subtitle: s ? s.subtitle || "" : "", description: s ? s.description || "" : "", base_prompt: s ? s.base_prompt : "",
     prologue: s ? s.prologue || "" : "", opening: s ? s.opening || "" : "", opening_in_context: !s || s.opening_in_context !== false,
-    opening_options: s ? [...(s.opening_options || [])] : [], alt_openings: s ? (s.alt_openings || []).map((a) => ({ ...a })) : [], opening_name: s ? s.opening_name || "" : "", commands: s ? (s.commands || []).map((c) => ({ ...c })) : [], endings: s ? (s.endings || []).map((e) => ({ ...e })) : [],
+    opening_options: s ? [...(s.opening_options || [])] : [], alt_openings: s ? (s.alt_openings || []).map((a) => ({ ...a })) : [], opening_name: s ? s.opening_name || "" : "", endings: s ? (s.endings || []).map((e) => ({ ...e })) : [],
     sidebar: s ? JSON.parse(JSON.stringify(s.sidebar || {})) : { mode: (config && config.sidebar_default_mode) || "prompt", fields: TRACKER_FIELDS.map((f) => f.id), schema: null, custom: [] },
     art: { direction: s && s.art ? s.art.direction || "" : (config.default_art_direction || ""), setting: s && s.art ? s.art.setting || "" : "" },
-    use_state_block: !s || s.use_state_block !== false, auto_replies: !!(s && s.auto_replies), rule_check: !!(s && s.rule_check), narrator_acts: !!(s && s.narrator_acts), code_check: !s || s.code_check !== false, format_fix: !s || s.format_fix !== false, app_status: !!(s && s.app_status), clock: (s && s.clock) || { mode: "auto", start: "06:00", minutes: 30 }, nsfw: false,
+    ...storyOptions.draft(s), nsfw: false,
     cast: [], cover: null, intro: [], backdrop: null, models: null,
-    sheets: { on: !!(s && s.statsheets && s.statsheets.on), auto: !s || !s.statsheets || s.statsheets.auto !== false },   // character sheets for NPCs
   };
-  D.dice = { mode: (s && s.dice && s.dice.mode) || "", scale: (s && s.dice && s.dice.scale) || "hard", difficulty: (s && s.dice && s.dice.difficulty) || "medium" };
-  const tabs = isNew ? ["Basics", "Cast", "Story start", "Trackers & endings", "Media", "Options"] : ["Basics", "Story start", "Trackers & endings", "Options"];
+  const tabs = isNew ? ["Basics", "Cast", "Story start", "Trackers & endings", "Media", "Options"] : ["Basics", "Story start", "Possible endings"];
   let tab = "Basics", picker = null, trk = null;
   const aiHelp = (kind) => api("/suggest", { method: "POST", body: { kind, title: D.title, base_prompt: D.base_prompt, opening: D.opening, prologue: D.prologue, cast: D.cast.map((c) => ({ name: c.name, appearance: c.appearance, personality: c.personality })), ...modelOf() } });
   const modelOf = () => { const r = D.models && D.models.recaps; return r ? { provider: r.provider, model: r.model } : {}; };
   const val = (id) => { const e = $(id); return e ? e.value : undefined; };
-  const checkOkHtml = (st) => !st || !(st.check_ok || []).length ? "" : `<details class="okchecks"><summary>Warnings you marked as fine (${st.check_ok.length})</summary>${st.check_ok.map((x, i) => `<div class="okrow"><span>${esc(x.text)}</span><button type="button" data-okn="${i}">Warn again</button></div>`).join("")}<div class="hint">“Fine” also covers the same warning with different numbers. “Warn again” works right away, without pressing Save.</div></details>`;
-  const bindCheckOk = () => document.querySelectorAll("#fCheckOk [data-okn]").forEach((b) => b.onclick = async () => {
-    try {
-      const fresh = await api(`/stories/${s.id}/checks/ok?key=${encodeURIComponent(s.check_ok[+b.dataset.okn].key)}`, { method: "DELETE" });
-      s.check_ok = fresh.check_ok || [];
-      if (story && story.id === s.id) { story = fresh; renderNarrativeKeepScroll(); }
-      $("fCheckOk").innerHTML = checkOkHtml(s); const d = $("fCheckOk").querySelector("details"); if (d) d.open = true; bindCheckOk();
-    } catch (e) { alert(e.message); }
-  });
-  const chk = (id, on, title, help) => `<label class="chk top"><input type="checkbox" id="${id}" ${on ? "checked" : ""}><span><b>${title}</b><span class="hint">${help}</span></span></label>`;
+  const chk = chkRow;
   const aiBtn = (id, label) => `<button id="${id}" class="aibtn">✨ ${label}</button>`;
 
   // ---- read the visible pane back into the draft
@@ -49,21 +38,24 @@ async function showStoryForm(s) {
     if (tab === "Cast") document.querySelectorAll(".ccard").forEach((el) => { const c = D.cast[+el.dataset.i]; for (const k of ["name", "appearance", "personality", "bio"]) c[k] = el.querySelector(`[data-k="${k}"]`).value; const st = el.querySelector('[data-k="sheetStats"]'); if (st) { c.sheetStats = st.value; c.sheetNotes = el.querySelector('[data-k="sheetNotes"]').value; } });
     if (tab === "Story start") { D.prologue = val("fPro"); D.opening = val("fOpening"); D.opening_in_context = $("fOpenCtx").checked; D.opening_name = val("fOpenName"); D.alt_openings = [...document.querySelectorAll(".altrow")].map((r) => ({ name: r.querySelector("[data-k=name]").value, text: r.querySelector("[data-k=text]").value })); D.opening_options = [...document.querySelectorAll(".optrow input")].map((i) => i.value).filter((x) => x.trim()); }
     if (tab === "Trackers & endings") {
-      D.sidebar.mode = val("sfMode"); if (D.sidebar.mode === "player") { D.sidebar.fields = [...document.querySelectorAll("#sfFields input:checked")].map((i) => i.dataset.f); if (trk) D.sidebar.custom = trk.get(); }
-      D.endings = [...document.querySelectorAll(".endrow")].map((r) => ({ title: r.querySelector("input").value, text: r.querySelector("textarea").value })).filter((e) => e.title.trim() || e.text.trim());
-      D.art.direction = val("sfArtDir"); D.art.setting = val("sfArtSet");
+      D.use_state_block = $("fState").checked; D.sidebar.mode = val("sfMode"); if (D.sidebar.mode === "player") { D.sidebar.fields = [...document.querySelectorAll("#sfFields input:checked")].map((i) => i.dataset.f); if (trk) D.sidebar.custom = trk.get(); }
     }
-    if (tab === "Options") { D.use_state_block = $("fState").checked; D.auto_replies = $("fAutoRep").checked; D.rule_check = $("fRuleChk").checked; D.narrator_acts = $("fActs").checked; D.code_check = $("fCode").checked; D.format_fix = $("fFix").checked; D.app_status = $("fAppSt").checked; D.dice = { mode: $("fDiceMode").value, scale: $("fDiceScale").value, difficulty: $("fDiceDiff").value }; D.clock = { mode: $("fClockMode").value, start: $("fClockStart").value || "06:00", minutes: +$("fClockMin").value || 30, weekdays: $("fWdMode").value, start_day: $("fWdStart").value }; if ($("fNsfw")) D.nsfw = $("fNsfw").checked; D.sheets = { on: $("fSheets").checked, auto: $("fSheetsAuto").checked }; if ($("fCmds")) D.commands = cmdsFromText($("fCmds").value); if (picker) D.models = picker.get(); }
+    if (tab === "Trackers & endings" || tab === "Possible endings") D.endings = [...document.querySelectorAll(".endrow")].map((r) => ({ title: r.querySelector("input").value, text: r.querySelector("textarea").value })).filter((e) => e.title.trim() || e.text.trim());
+    if (tab === "Trackers & endings") { D.art.direction = val("sfArtDir"); D.art.setting = val("sfArtSet"); }
+    if (tab === "Options") { Object.assign(D, storyOptions.collect()); D.nsfw = $("fNsfw").checked; if (picker) D.models = picker.get(); }
   };
 
   // ---- panes
+  const endingsHtml = () => `<h3>Possible endings <small class="muted">(optional, spoilers)</small></h3><div class="hint">Hidden notes for the narrator: it may steer toward one when the player's choices lead there, and never reveals them. Players can also ask the story to work toward one (🏁 Endings).</div>
+      <div id="endList">${D.endings.map((e) => `<div class="endrow"><input value="${esc(e.title)}" placeholder="Ending title"><textarea class="short" rows="2" placeholder="How it ends">${esc(e.text)}</textarea><button class="x enddel" title="Remove">×</button></div>`).join("")}</div>
+      <div class="actions left"><button id="endAdd">＋ Add an ending</button>${aiBtn("aiEnds", "Suggest endings")}<span class="hint" id="endNote"></span></div>`;
   const panes = {
     "Basics": () => `<h3>Story</h3>
-      <div class="grid2" style="grid-template-columns:2fr 1fr"><div class="field"><label>Title</label><input id="fTitle" value="${esc(D.title)}"></div><div class="field"><label>Genre / subtitle</label><input id="fSub" value="${esc(D.subtitle)}"></div></div>
+      <div class="grid2 g21"><div class="field"><label>Title</label><input id="fTitle" value="${esc(D.title)}"></div><div class="field"><label>Genre / subtitle</label><input id="fSub" value="${esc(D.subtitle)}"></div></div>
       <div class="field"><label>Short description <span class="muted">(shown on the Home card)</span></label><textarea class="short" id="fDesc" rows="2" maxlength="400">${esc(D.description)}</textarea>${aiBtn("aiDesc", "Write it from the prompt")}</div>
       <h3>Story prompt</h3><div class="hint">Worldbuilding, characters, stats, prose style and rules. It is sent to the AI every turn; changes apply from the next turn.</div>
       <textarea id="fPrompt" style="min-height:300px" placeholder="Paste or write your story prompt here: the world, characters, rules and writing style…">${esc(D.base_prompt)}</textarea>
-      <div class="actions" style="justify-content:flex-start"><button id="fTest" title="Plays one sample move against this prompt and checks the reply for problems (two small model calls)">🧪 Test this prompt</button></div><div id="fTestOut"></div>`,
+      <div class="actions left"><button id="fTest" title="Plays one sample move against this prompt and checks the reply for problems (two small model calls)">🧪 Test this prompt</button></div><div id="fTestOut"></div>`,
     "Cast": () => `<h3>Premade cast</h3><div class="hint">Characters players will meet. The narrator is told each one's looks, personality and background; the bio is also shown in the Cast screen. Add pictures now (one file per picture; the file name becomes the mood, e.g. <code>smile 1.webp</code>), or draw them after the story is created.</div>
       <div id="castList">${D.cast.map((c, i) => `<div class="ccard" data-i="${i}">
           <div class="grid2" style="grid-template-columns:1fr 2fr"><div class="field"><label>Name</label><input data-k="name" value="${esc(c.name)}"></div><div class="field"><label>How they look <small class="muted">(for the artist)</small></label><input data-k="appearance" value="${esc(c.appearance)}"></div></div>
@@ -72,8 +64,8 @@ async function showStoryForm(s) {
           ${D.sheets.on ? `<div class="field"><label>📋 Character sheet <small class="muted">(optional: stats separated by semicolons or one per line, e.g. Level: 3; HP: 40/40; Strength: 12)</small></label><textarea class="short" data-k="sheetStats" rows="2">${esc(c.sheetStats || "")}</textarea><input data-k="sheetNotes" value="${esc(c.sheetNotes || "")}" placeholder="Sheet notes: skills, gear, abilities"></div>` : ""}
           <div class="cfiles">${c.files.map((f, j) => `<figure class="mood"><img src="${f.url}" alt=""><figcaption>${esc(f.mood)} <button class="x cfdel" data-i="${i}" data-j="${j}" title="Remove">×</button></figcaption></figure>`).join("")}
             <label class="btnlike">＋ Pictures<input type="file" class="cfile" data-i="${i}" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden></label></div>
-          <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><input class="cidea" data-i="${i}" maxlength="300" placeholder="Optional idea, e.g. a retired smuggler who runs the inn" style="flex:1;min-width:200px"><button class="aibtn cinvent" data-i="${i}" title="Make up this character's empty boxes (name, looks, personality, bio) to fit the story prompt">🎲 Make up the empty boxes</button><button class="danger crm" data-i="${i}">Remove character</button></div><div class="hint cinote" data-i="${i}"></div></div>`).join("") || '<p class="hint">No characters yet.</p>'}</div>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="castAdd">＋ Add a character</button>${aiBtn("aiCast", "Suggest the cast from the prompt")}<span class="hint" id="castNote"></span></div>`,
+          <div class="actions left"><input class="cidea" data-i="${i}" maxlength="300" placeholder="Optional idea, e.g. a retired smuggler who runs the inn" style="flex:1;min-width:200px"><button class="aibtn cinvent" data-i="${i}" title="Make up this character's empty boxes (name, looks, personality, bio) to fit the story prompt">🎲 Make up the empty boxes</button><button class="danger crm" data-i="${i}">Remove character</button></div><div class="hint cinote" data-i="${i}"></div></div>`).join("") || '<p class="hint">No characters yet.</p>'}</div>
+      <div class="actions left"><button id="castAdd">＋ Add a character</button>${aiBtn("aiCast", "Suggest the cast from the prompt")}<span class="hint" id="castNote"></span></div>`,
     "Story start": () => `<h3>Prologue <small class="muted">(optional)</small></h3><div class="hint">The events leading up to the story. Shown at the start (collapsible) and known to the narrator as background.</div>
       <textarea id="fPro" style="min-height:140px">${esc(D.prologue)}</textarea>${aiBtn("aiPro", "Write a prologue from the prompt")}
       <h3>Opening scene <small class="muted">(optional)</small></h3><div class="hint">The story's first message, shown before the first move. <code>![](intro:It1)</code> places an intro panel.</div>
@@ -82,11 +74,11 @@ async function showStoryForm(s) {
       <h3>Alternate openings <small class="muted">(optional)</small></h3><div class="hint">Other ways to begin. Before the first move the player picks one from a row of buttons above the opening scene. Give the main opening a short name too.</div>
       <div class="field"><label>Name of the main opening</label><input id="fOpenName" value="${esc(D.opening_name)}" placeholder="Main opening"></div>
       <div id="altList">${D.alt_openings.map((a, i) => `<div class="field altrow"><input data-k="name" value="${esc(a.name)}" placeholder="Name shown on the button"><textarea data-k="text" style="min-height:120px" placeholder="The alternate opening scene">${esc(a.text)}</textarea><button class="x altdel" data-i="${i}">Remove this opening</button></div>`).join("")}</div>
-      <div class="actions" style="justify-content:flex-start"><button id="altAdd">＋ Add an alternate opening</button></div>
+      <div class="actions left"><button id="altAdd">＋ Add an alternate opening</button></div>
       <h3>Suggested first moves</h3><div class="hint">Up to 4 options shown under the opening scene. The player picks one, edits it and sends it.</div>
       <div id="optList">${D.opening_options.map((o) => `<div class="optrow"><input value="${esc(o)}"><button class="x optdel" title="Remove">×</button></div>`).join("")}</div>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="optAdd">＋ Add an option</button>${aiBtn("aiOpts", "Suggest first moves")}<span class="hint" id="startNote"></span></div>`,
-    "Trackers & endings": () => `<h3>Suggested side panel</h3><div class="hint">What the side panel tracks for this story. Players can change it in Settings.</div>
+      <div class="actions left"><button id="optAdd">＋ Add an option</button>${aiBtn("aiOpts", "Suggest first moves")}<span class="hint" id="startNote"></span></div>`,
+    "Trackers & endings": () => `<h3>Suggested side panel</h3>${storyOptions.state(D)}<div class="hint">What the side panel tracks for this story. Players can change it under 📝 Story → ⚙ Story settings.</div>
       <div class="field"><select id="sfMode"><option value="prompt">Whatever the story prompt's own status panel provides</option><option value="player">These fields</option><option value="ai">Fields the AI decides</option></select></div>
       <div id="sfFields" class="hidden">${[["scene", "Scene"], ["me", "You"], ["chars", "Characters"]].map(([g, t]) => `<div class="sbgroup"><b>${t}</b>${TRACKER_FIELDS.filter((f) => f.id.startsWith(g + ".")).map((f) => `<label class="chk"><input type="checkbox" data-f="${f.id}" ${(D.sidebar.fields || []).includes(f.id) ? "checked" : ""}> ${esc(f.label)}</label>`).join("")}</div>`).join("")}</div>
       <div id="sfCustom" class="hidden"></div>
@@ -95,47 +87,23 @@ async function showStoryForm(s) {
       ${styleSelectHtml("sfArtDir", "players of a story with no pre-made characters pick the look here; if your characters already have pictures, describe their style instead")}
       <div class="field"><label>Art direction</label><textarea class="short" id="sfArtDir" rows="2" placeholder="e.g. anime light-novel illustration, muted palette">${esc(D.art.direction)}</textarea></div>
       <div class="field"><label>Setting <small class="muted">(the world characters belong to; written automatically if left empty)</small></label><textarea class="short" id="sfArtSet" rows="2">${esc(D.art.setting)}</textarea></div>
-      <h3>Possible endings <small class="muted">(optional, spoilers)</small></h3><div class="hint">Hidden notes for the narrator: it may steer toward one when the player's choices lead there, and never reveals them. Players can also ask the story to work toward one (🏁 Endings).</div>
-      <div id="endList">${D.endings.map((e) => `<div class="endrow"><input value="${esc(e.title)}" placeholder="Ending title"><textarea class="short" rows="2" placeholder="How it ends">${esc(e.text)}</textarea><button class="x enddel" title="Remove">×</button></div>`).join("")}</div>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="endAdd">＋ Add an ending</button>${aiBtn("aiEnds", "Suggest endings")}<span class="hint" id="endNote"></span></div>`,
+      ${endingsHtml()}`,
+    "Possible endings": () => endingsHtml(),
     "Media": () => `<h3>Cover</h3><div class="hint">Shown on the Home card. You can generate one later from the Home card.</div>
-      <div class="actions" style="justify-content:flex-start;align-items:center"><label class="btnlike">${D.cover ? "Change cover…" : "Choose a cover…"}<input type="file" id="mCover" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${D.cover ? `<img class="bdprev" style="max-width:200px;margin:0" src="${D.cover.url}" alt=""><button class="x" id="mCoverDel">×</button>` : ""}</div>
+      <div class="actions left"><label class="btnlike">${D.cover ? "Change cover…" : "Choose a cover…"}<input type="file" id="mCover" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${D.cover ? `<img class="bdprev" style="max-width:200px;margin:0" src="${D.cover.url}" alt=""><button class="x" id="mCoverDel">×</button>` : ""}</div>
       <h3>Intro / webtoon panels</h3><div class="hint">Shown in order where the opening scene says <code>![](intro:Name)</code> (the file name without its extension is the name).</div>
       <div class="cfiles">${D.intro.map((f, j) => `<figure class="mood"><img src="${f.url}" alt=""><figcaption>${esc(f.name)} <button class="x indel" data-j="${j}">×</button></figcaption></figure>`).join("")}<label class="btnlike">＋ Panels<input type="file" id="mIntro" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden></label></div>
       <h3>Backdrop</h3><div class="hint">A picture for the sides of the screen (Settings → Appearance). Or generate one later from the story's setting.</div>
-      <div class="actions" style="justify-content:flex-start;align-items:center"><label class="btnlike">${D.backdrop ? "Change backdrop…" : "Choose a backdrop…"}<input type="file" id="mBack" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${D.backdrop ? `<img class="bdprev" style="max-width:200px;margin:0" src="${D.backdrop.url}" alt=""><button class="x" id="mBackDel">×</button>` : ""}</div>`,
-    "Options": () => `<h3>Options</h3>
-      <label>Command buttons <small class="hint">(a row of buttons above the input box; one per line: <b>Label | what it sends</b>. Start the text with <b>@edit</b> to put it in the box instead of sending, or write just <b>@points</b> to open the stat-points window, which needs no AI call)</small></label>
-      <textarea class="short" id="fCmds" rows="4" placeholder="Status | Show my status&#10;Shop | Open the shop&#10;Assign points | @points">${esc(cmdsToText(D.commands))}</textarea>
-      ${chk("fState", D.use_state_block, "Let the app track the story state", "Fills the side panel from a hidden block the narrator writes. Turn off if your prompt prints its own status panel.")}
-      ${chk("fAutoRep", D.auto_replies, "Suggest three replies after every narrator reply", "Otherwise use the 💡 button. Costs one small call each time.")}
-      ${chk("fRuleChk", D.rule_check, "Check each reply against this story's rules", "The small helper AI reads the story prompt and the reply and flags clear slips (a missing status line, a quest without its notice, points spent for you). A flagged reply gets a one-click fix. Costs one small call per reply (it reads the whole story prompt).")}
-      ${chk("fActs", D.narrator_acts, "Let the narrator decide some of my character's routine actions", "Lets the narrator write routine, in-character actions, thoughts and short lines for your character (following an order, a habitual reaction), based on their backstory, stats, skills, quests and the story so far, which keeps replies long and scenes moving. It still follows exactly what you write, and the story prompt says how far it may go. Off: only you decide what your character does or says.")}
-      ${chk("fCode", D.code_check, "Check each reply's format and numbers in the app (free)", "The app itself (no AI, no cost) flags a status line printed twice or not last, labels missing, Day, XP or Lives moving the wrong way, XP past the next level's total, stat points changed without you spending them, and a number change with no status line. It only runs when the story prompt shows a status line. Flags appear under the reply with a one-click Fix.")}
-      <div id="fCheckOk">${checkOkHtml(s)}</div>
-      ${chk("fAppSt", D.app_status, "Let the app draw the status line (saves the narrator about 100 to 250 words per reply)", "For stories whose replies end with a status line or block (Label: value pairs). The narrator leaves it out; the app writes it from the story's last status block, asking a small helper only which values changed. It switches on once the story has a status block in its recent replies (the first reply is still the narrator's), and does nothing for other formats such as ```Info panels or notification boxes. Untick to go back.")}
-      ${chk("fFix", D.format_fix, "Tidy each reply's status line (free)", "When the story prompt describes a status line: an earlier copy of it in the same reply is removed, and it is moved to the end when the prompt says it is the last line. What was done is noted under the reply (the original wording is kept in the turn's data). Lines inside a code block are left alone.")}
-      <label>World clock <small class="hint">(the app keeps the in-world time and tells the narrator each turn, so the time of day stops drifting)</small></label>
-      <div class="grid2" style="grid-template-columns:2fr 1fr 1fr"><select id="fClockMode"><option value="auto" ${D.clock.mode === "auto" ? "selected" : ""}>Let the story prompt decide (on when it talks about a clock or a Time value)</option><option value="on" ${D.clock.mode === "on" ? "selected" : ""}>On</option><option value="off" ${D.clock.mode === "off" ? "selected" : ""}>Off</option></select>
-        <div><label style="margin:0">Day starts at</label><input id="fClockStart" type="time" value="${esc(D.clock.start || "06:00")}"></div><div><label style="margin:0">Minutes per reply</label><input id="fClockMin" type="number" min="1" max="720" value="${esc(String(D.clock.minutes || 30))}"></div></div>
-      <label>Dice <small class="hint">(the app rolls a d20 plus your stat's bonus against a difficulty and the narrator must play out the result. The 🎲 Check… button in ⚡ always rolls on any move you type)</small></label>
-      <div class="grid2" style="grid-template-columns:2fr 1fr"><select id="fDiceMode"><option value="" ${!D.dice.mode ? "selected" : ""}>Automatic rolls: let the story prompt decide (on when it mentions rolls, checks or dice)</option><option value="auto" ${D.dice.mode === "auto" ? "selected" : ""}>Automatic rolls: the app rolls for risky actions</option><option value="manual" ${D.dice.mode === "manual" ? "selected" : ""}>Only when I press 🎲</option><option value="off" ${D.dice.mode === "off" ? "selected" : ""}>Never roll</option></select>
-        <select id="fDiceDiff" title="How hard an automatic roll usually is (the number to beat)">${Object.entries(DICE.difficulties).map(([k, v]) => `<option value="${esc(k)}" ${D.dice.difficulty === k ? "selected" : ""}>Usual roll: ${esc(k)} (${v})</option>`).join("")}</select></div>
-      <div class="grid2" style="grid-template-columns:1fr"><select id="fDiceScale">${Object.entries(DICE.scales).map(([k, v]) => `<option value="${esc(k)}" ${D.dice.scale === k ? "selected" : ""}>Game difficulty — ${esc(v.label)}</option>`).join("")}</select></div>
-      <div class="hint" id="fDiceHint"></div>
-      <label>Days of the week <small class="hint">(the app keeps Monday, Tuesday… and tells the narrator, moving on when a day ends: the Day number, or the clock passing midnight)</small></label>
-      <div class="grid2" style="grid-template-columns:2fr 1fr"><select id="fWdMode"><option value="auto" ${(D.clock.weekdays || "auto") === "auto" ? "selected" : ""}>Let the story prompt decide (on when it names days of the week or has a Weekday value)</option><option value="on" ${D.clock.weekdays === "on" ? "selected" : ""}>On</option><option value="off" ${D.clock.weekdays === "off" ? "selected" : ""}>Off</option></select>
-        <div><select id="fWdStart"><option value="">Day 1 is: what the prompt says (else Monday)</option>${["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"].map((d) => `<option value="${d}" ${D.clock.start_day === d ? "selected" : ""}>Day 1 is a ${d}</option>`).join("")}</select></div></div>
-      ${chk("fSheets", D.sheets.on, "Character sheets for NPCs", "Gives each non-player character a sheet (stats, notes and a picture of your own). The narrator is sent a character's sheet whenever they are in the scene." + (isNew ? " Switch it on and the Cast tab gets a sheet box for each premade character." : ""))}
-      ${chk("fSheetsAuto", D.sheets.auto, "Let the narrator keep the sheets up to date", "Only matters when character sheets are on: the narrator adds a hidden line when a stat changes.")}
-      ${isNew ? chk("fNsfw", D.nsfw, "Adult (NSFW) content", "Allows explicit content between adult characters, in the text and in scene pictures. Off by default; change it later in Settings.") : ""}
-      ${isNew ? '<h3>Which AI should run this story?</h3><div id="aiPick"></div><div class="hint">A one-time choice for this story. You can change it later in Settings.</div>' : ""}`,
+      <div class="actions left"><label class="btnlike">${D.backdrop ? "Change backdrop…" : "Choose a backdrop…"}<input type="file" id="mBack" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${D.backdrop ? `<img class="bdprev" style="max-width:200px;margin:0" src="${D.backdrop.url}" alt=""><button class="x" id="mBackDel">×</button>` : ""}</div>`,
+    "Options": () => `<h3>Which AI should run this story?</h3><div id="aiPick"></div><div class="hint">You can change it later in the story's header or in ⚙ Settings → AI models.</div>
+      ${secHead("Content", "adult content")}${chkRow("fNsfw", D.nsfw, "Adult (NSFW) content", "Allows explicit content between adult characters, in the text and in scene pictures. Off by default.")}
+      ${storyOptions.replies(D)}${storyOptions.world(D, DICE)}${storyOptions.sheets(D, true)}${storyOptions.checks(D, null)}${storyOptions.commands(D)}
+      <div class="hint">All of these can be changed later under 📝 Story → ⚙ Story settings, with more: the story's own look, writing limits and memory.</div>`,
   };
 
   const pick = (inp) => [...inp.files].map((f) => ({ file: f, url: URL.createObjectURL(f), name: f.name.replace(/\.[^.]+$/, ""), mood: f.name.replace(/\.[^.]+$/, "").toLowerCase().replace(/[_]+/g, " ").trim() || "normal 1" }));
 
   const bind = () => {
-    bindCheckOk();
     const note = (id, t) => { const e = $(id); if (e) e.textContent = t; };
     const ai = (btnId, kind, noteId, apply) => { const b = $(btnId); if (!b) return; b.onclick = async () => {
       collect(); if (!D.base_prompt.trim()) { alert("Write the story prompt first (Basics tab)."); return; }
@@ -171,15 +139,17 @@ async function showStoryForm(s) {
       document.querySelectorAll(".optdel").forEach((b, i) => b.onclick = () => { collect(); D.opening_options.splice(i, 1); render(); });
       ai("aiOpts", "opening_options", "startNote", (list) => { D.opening_options = list.map(String).slice(0, 4); render(); });
     }
+    if (tab === "Possible endings" || tab === "Trackers & endings") {
+      $("endAdd").onclick = () => { collect(); D.endings.push({ title: "", text: "" }); render(); };
+      document.querySelectorAll(".enddel").forEach((b, i) => b.onclick = () => { collect(); D.endings.splice(i, 1); render(); });
+      ai("aiEnds", "endings", "endNote", (list) => { collect(); for (const e of list) if (e && (e.title || e.text)) D.endings.push({ title: String(e.title || ""), text: String(e.text || "") }); render(); });
+    }
     if (tab === "Trackers & endings") {
       $("sfMode").value = D.sidebar.mode;
       trk = trackerEditor($("sfCustom"), D.sidebar.custom || [], () => ({ title: D.title, base_prompt: D.base_prompt, models: modelOf() }));
       const vis = () => { $("sfFields").classList.toggle("hidden", $("sfMode").value !== "player"); $("sfCustom").classList.toggle("hidden", $("sfMode").value !== "player"); $("sfAi").classList.toggle("hidden", $("sfMode").value !== "ai"); };
       $("sfMode").onchange = vis; vis();
       ai("aiTrack", "sidebar", "trackNote", (schema) => { collect(); D.sidebar.schema = schema; D.sidebar.mode = "ai"; render(); });
-      $("endAdd").onclick = () => { collect(); D.endings.push({ title: "", text: "" }); render(); };
-      document.querySelectorAll(".enddel").forEach((b, i) => b.onclick = () => { collect(); D.endings.splice(i, 1); render(); });
-      ai("aiEnds", "endings", "endNote", (list) => { collect(); for (const e of list) if (e && (e.title || e.text)) D.endings.push({ title: String(e.title || ""), text: String(e.text || "") }); render(); });
     }
     if (tab === "Media") {
       $("mCover").onchange = (e) => { const f = pick(e.target)[0]; if (f) { D.cover = f; render(); } };
@@ -189,17 +159,14 @@ async function showStoryForm(s) {
       $("mBack").onchange = (e) => { const f = pick(e.target)[0]; if (f) { D.backdrop = f; render(); } };
       if ($("mBackDel")) $("mBackDel").onclick = () => { D.backdrop = null; render(); };
     }
-    if (tab === "Options" && $("fDiceScale")) {
-      const showScale = () => { $("fDiceHint").textContent = (DICE.scales[$("fDiceScale").value] || {}).hint || ""; };
-      $("fDiceScale").onchange = showScale; showScale();
-    }
-    if (tab === "Options" && isNew) {
+    if (tab === "Options") {
+      storyOptions.bind(null, DICE); collapsify($("sfPane"));
       api("/config").then((cf) => { picker = mountAIChooser($("aiPick"), { initial: D.models || cf.default_models || {} }); });
     }
   };
 
   const render = () => {
-    modal(`<h2>${isNew ? "New story" : "Edit story"}</h2>
+    modal(`<h2>${isNew ? "📝 New story" : "📝 Edit story"}</h2>
       <div class="tabs">${tabs.map((t) => `<button class="tab sft ${t === tab ? "on" : ""}" data-t="${t}">${t}</button>`).join("")}</div>
       <div class="stpane" id="sfPane">${panes[tab]()}</div>
       <div class="actions sticky"><button id="mClose">Cancel</button><button class="primary" id="mSave">${isNew ? "Create & play" : "Save"}</button><span class="hint" id="sfProg"></span></div>`);
@@ -215,9 +182,10 @@ async function showStoryForm(s) {
     if (!D.title.trim()) { tab = "Basics"; render(); alert("Give the story a title."); return; }
     const prog = (t) => { const e = $("sfProg"); if (e) e.textContent = t; };
     $("mSave").disabled = true;
-    const body = { commands: D.commands, title: D.title, subtitle: D.subtitle, base_prompt: D.base_prompt, description: D.description, prologue: D.prologue, opening: D.opening, opening_in_context: D.opening_in_context,
-      opening_options: D.opening_options, alt_openings: D.alt_openings, opening_name: D.opening_name, endings: D.endings, statsheets: D.sheets, auto_replies: D.auto_replies, rule_check: D.rule_check, narrator_acts: D.narrator_acts, code_check: D.code_check, format_fix: D.format_fix, app_status: D.app_status, clock: D.clock, dice: D.dice, use_state_block: D.use_state_block, art: D.art,
-      sidebar: D.sidebar.mode === "player" ? { mode: "player", fields: D.sidebar.fields, custom: D.sidebar.custom || [] } : D.sidebar.mode === "ai" ? { mode: "ai", schema: D.sidebar.schema } : { mode: "prompt" } };
+    const body = { title: D.title, subtitle: D.subtitle, base_prompt: D.base_prompt, description: D.description, prologue: D.prologue, opening: D.opening, opening_in_context: D.opening_in_context,
+      opening_options: D.opening_options, alt_openings: D.alt_openings, opening_name: D.opening_name, endings: D.endings };
+    if (isNew) Object.assign(body, { commands: D.commands, statsheets: D.sheets, auto_replies: D.auto_replies, rule_check: D.rule_check, narrator_acts: D.narrator_acts, code_check: D.code_check, format_fix: D.format_fix, app_status: D.app_status, clock: D.clock, dice: D.dice, use_state_block: D.use_state_block, art: D.art,
+      sidebar: D.sidebar.mode === "player" ? { mode: "player", fields: D.sidebar.fields, custom: D.sidebar.custom || [] } : D.sidebar.mode === "ai" ? { mode: "ai", schema: D.sidebar.schema } : { mode: "prompt" } });
     try {
       if (!isNew) { story = await api("/stories/" + s.id, { method: "PUT", body }); localStorage.setItem("story", story.id); closeModal(); renderAll(); applyTheme(config); return; }
       if (D.models && Object.keys(D.models).length) { body.models = D.models; await api("/default-models", { method: "PUT", body: body.models }); }

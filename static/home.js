@@ -10,7 +10,7 @@ async function asHomeDefaults(fn) {
   const obs = new MutationObserver(() => { if (m.classList.contains("hidden")) { obs.disconnect(); back(); } });
   obs.observe(m, { attributes: true, attributeFilter: ["class"] });
 }
-function hideHome() { $("home").classList.add("hidden"); if (window.placeStopPics) placeStopPics(); }
+function hideHome() { $("home").classList.add("hidden"); if (config) applyTheme(config); if (window.placeStopPics) placeStopPics(); }
 function gradientFor(title) { let h = 0; for (const ch of title) h = (h * 31 + ch.charCodeAt(0)) % 360; return `linear-gradient(135deg, hsl(${h} 45% 28%), hsl(${(h + 50) % 360} 50% 16%))`; }
 // Rename a story in place: replaces `el` with a text box (Enter or clicking away saves, Esc cancels). `done(newTitle)` runs after a save.
 function editTitleInline(el, id, current, done) {
@@ -34,7 +34,7 @@ function blurb(s) { return s.description || s.subtitle || ""; }
 
 async function showHome() {
   const home = $("home");
-  home.classList.remove("hidden");
+  home.classList.remove("hidden"); if (config) applyTheme(config);
   if (window.placeStopPics) placeStopPics();
   const list = (await api("/stories")).sort((a, b) => b.updated - a.updated);
   const card = (s) => `<div class="hcard" data-id="${esc(s.id)}">
@@ -44,7 +44,7 @@ async function showHome() {
       <p>${esc(blurb(s)) || '<i>No description yet. Use ⋯ to add one.</i>'}</p>
       <small>${s.turns} turn${s.turns === 1 ? "" : "s"}${s.player ? " · " + esc(s.player) : ""}${s.cast ? " · " + s.cast + " characters" : ""}</small></div></div>`;
   home.innerHTML = `<div class="hwrap">
-    <div class="hhead"><h1>AI Storyteller</h1><span style="flex:1"></span>${story ? '<button id="hBack">← Back to story</button>' : ""}<label class="btnlike" title="Import a story package (.zip) exported from the story creator">📦 Open a story package<input type="file" id="hPack" accept=".zip,application/zip" hidden></label><button id="hSaves" title="Imported saves you kept: start new stories from them without any AI work">💾 Kept saves</button><button id="hLib" title="Avatars, characters and species you keep once and use in any story">📚 Library</button><button id="hMk" title="Which AI draws pictures, ComfyUI and the picture services">🖼 Picture makers</button><button id="hSet" title="Settings: AI models, memory and cost (usage), appearance, backups, storage">⚙ Settings</button><button id="hQuit" class="quitbtn" title="Close or restart AI Storyteller">${isThisComputer() ? "🚪 Quit" : "🔄 Restart"}</button></div>
+    <div class="hhead"><h1>AI Storyteller</h1><span class="grow"></span>${story ? '<button id="hBack">← Back to story</button>' : ""}<label class="btnlike" title="Import a story package (.zip) exported from the story creator">📦 Open a story package<input type="file" id="hPack" accept=".zip,application/zip" hidden></label><button id="hSaves" title="Imported saves you kept: start new stories from them without any AI work">💾 Kept saves</button><button id="hLib" title="Avatars, characters and species you keep once and use in any story">📚 Library</button><button id="hMk" title="Which AI draws pictures, ComfyUI and the picture services">🖼 Picture makers</button><button id="hSet" title="Settings: AI models, memory and cost (usage), appearance, backups, storage">⚙ Settings</button><button id="hQuit" class="quitbtn" title="Close or restart AI Storyteller">${isThisComputer() ? "🚪 Quit" : "🔄 Restart"}</button></div>
     <div class="hgrid">
       ${list.map(card).join("")}
       ${list.length ? "" : '<button class="hcard hnew" id="hGuide"><div class="hplus">🧭</div><b>Start here</b><small>The welcome guide: restore a backup, try the example story or paste a prompt, and pick an AI that suits it</small></button>'}
@@ -88,18 +88,18 @@ function showCardEditor(s, nav = {}) {   // nav.back: where to go when closed in
     <label>Title</label><input id="cvTitle" maxlength="120" value="${esc(s.title)}">
     <label>Cover art</label>
     <div class="hcover small" id="cvPrev" style="${s.cover ? "" : `background:${gradientFor(s.title)}`}">${s.cover ? `<img src="${esc(s.cover)}" alt="">` : ""}</div>
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><label class="btnlike">Upload…<input type="file" id="cvUp" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${s.cover ? '<button id="cvDel">Remove</button>' : ""}</div>${s.cover ? videoBar(s.cover) : ""}
+    <div class="actions left"><label class="btnlike">Upload…<input type="file" id="cvUp" accept="image/png,image/jpeg,image/webp,image/gif" hidden></label>${s.cover ? '<button id="cvDel">Remove</button>' : ""}</div>${s.cover ? videoBar(s.cover) : ""}
     <label>Picture description (what the artist is told: edit it freely)</label>
     <textarea class="short" id="cvPrompt" rows="3" placeholder="Leave empty and the text model writes one from the story prompt when you draw. Your art style is added automatically."></textarea>
     <label>Picture maker for the cover <small class="hint">(try different ones: each draw uses the one chosen here)</small></label>
     <select id="cvMaker"><option value="">The story's own picture maker</option></select>
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="cvWritePrompt" title="Have the text model write the description from the story prompt">✨ Write it from the story</button><button class="primary" id="cvGen">Draw 4 options</button></div>
+    <div class="actions left"><button id="cvWritePrompt" title="Have the text model write the description from the story prompt">✨ Write it from the story</button><button class="primary" id="cvGen">Draw 4 options</button></div>
     <p class="hint" id="cvNote">Draws with the picture maker chosen above (the story's own by default) and uses its recap model for the description. Nothing changes on the card until you pick one.</p>
     <div id="cvOpts"></div>
     <label>Description (shown on the card)</label>
     <textarea class="short" id="cvDesc" style="min-height:70px" maxlength="400">${esc(s.description || "")}</textarea>
-    <div class="actions" style="justify-content:flex-start"><button id="cvWrite">✨ Write it for me</button></div>
-    <div class="actions"><button id="cvBk">Backups…</button><label class="btnlike" title="Bring a newer version of this story's package into this game: new story text, trackers, beats, lore, command buttons, places, and pictures that are missing. Your turns, memory, avatar and notes are kept; a backup is made first.">⟳ Update from a package…<input type="file" id="cvUpd" accept=".zip,application/zip" hidden></label><button id="cvPack" title="Export this story (prompt, cast with pictures, prologue, opening, trackers, endings, media) as a package. No turns, memory or notes.">Export story…</button><button id="cvKeep" class="hidden" title="Start new stories from this story's imported save, without any AI work">💾 Kept save…</button><button id="cvRestart" title="Start this story again from the beginning as a separate copy. Your current game stays as it is.">↺ Restart from the beginning…</button><button class="danger" id="cvRm">Delete story</button><span style="flex:1"></span><button id="cvClose">Close</button><button class="primary" id="cvSave">Save</button></div>`);
+    <div class="actions left"><button id="cvWrite">✨ Write it for me</button></div>
+    <div class="actions"><button id="cvBk">Backups…</button><label class="btnlike" title="Bring a newer version of this story's package into this game: new story text, trackers, beats, lore, command buttons, places, and pictures that are missing. Your turns, memory, avatar and notes are kept; a backup is made first.">⟳ Update from a package…<input type="file" id="cvUpd" accept=".zip,application/zip" hidden></label><button id="cvPack" title="Export this story (prompt, cast with pictures, prologue, opening, trackers, endings, media) as a package. No turns, memory or notes.">Export story…</button><button id="cvKeep" class="hidden" title="Start new stories from this story's imported save, without any AI work">💾 Kept save…</button><button id="cvRestart" title="Start this story again from the beginning as a separate copy. Your current game stays as it is.">↺ Restart from the beginning…</button><button class="danger" id="cvRm">Delete story</button><span class="grow"></span><button id="cvClose">Close</button><button class="primary" id="cvSave">Save</button></div>`);
   const done = async () => { closeModal(); if (nav.back) await nav.back(); else await showHome(); };
   const busyNote = (t) => { $("cvNote").textContent = t; };
   $("cvClose").onclick = done;
@@ -130,7 +130,7 @@ function showCardEditor(s, nav = {}) {   // nav.back: where to go when closed in
   const opts = [];
   const showOpts = () => {
     $("cvOpts").innerHTML = opts.length ? `<div class="gallery">${opts.map((u) => `<figure><img loading="lazy" src="${thumbUrl(u, 480)}" alt=""><figcaption><button class="primary cvUse" data-url="${esc(u)}">Use this one</button></figcaption></figure>`).join("")}</div>
-      <div class="actions" style="justify-content:flex-start"><button id="cvMore">Draw 4 more options</button></div>` : "";
+      <div class="actions left"><button id="cvMore">Draw 4 more options</button></div>` : "";
     if ($("cvMore")) $("cvMore").onclick = () => drawOpts(false);
   };
   const drawOpts = async (fresh) => {
@@ -173,7 +173,7 @@ function showCardEditor(s, nav = {}) {   // nav.back: where to go when closed in
     const t = prompt(`Start “${s.title}” again from the beginning as a separate copy?\n\nYour current game stays exactly as it is. The copy keeps the story prompt, cast and pictures, places, trackers, art settings and your character, but none of the turns, memory, side-panel values or key events. For an imported save only the setup carries over, not the imported history.\n\nName for the new copy:`, `${s.title} (restarted)`);
     if (t === null) return;
     $("cvRestart").disabled = true;
-    try { const r = await api(`/stories/${s.id}/restart`, { method: "POST", body: { title: t.trim() } }); closeModal(); await showHome(); alert(`Created “${r.story.title}”. It is on the Home screen: open it to begin.` + (r.prompt_trimmed ? `\n\nThe story prompt was written from your imported text; its “Where the story stands” part was left out, so the copy does not start from where you ended. Read the rest under ✏️ Edit story.` : "") + (r.removed_characters.length ? `\n\nLeft out because the story introduced them later: ${r.removed_characters.join(", ")}.` : "")); }
+    try { const r = await api(`/stories/${s.id}/restart`, { method: "POST", body: { title: t.trim() } }); closeModal(); await showHome(); alert(`Created “${r.story.title}”. It is on the Home screen: open it to begin.` + (r.prompt_trimmed ? `\n\nThe story prompt was written from your imported text; its “Where the story stands” part was left out, so the copy does not start from where you ended. Read the rest under 📝 Story.` : "") + (r.removed_characters.length ? `\n\nLeft out because the story introduced them later: ${r.removed_characters.join(", ")}.` : "")); }
     catch (err) { alert(err.message); $("cvRestart").disabled = false; }
   };
   $("cvPack").onclick = (e) => downloadPack(`/api/stories/${s.id}/pack?pictures=all`, e.target);
@@ -212,8 +212,7 @@ async function showPackImported(s) {
   const list = await api("/stories");
   modal(`<h2>“${esc(s.title)}” imported</h2>
     <p class="hint">${(s.cast || []).length} characters${s.prologue ? ", a prologue" : ""}${s.opening ? ", an opening scene" : ""}${(s.endings || []).length ? ", " + s.endings.length + " endings" : ""}${(s.places || []).length ? ", " + s.places.length + " places" : ""}${Object.keys(s.species || {}).length ? ", " + Object.keys(s.species).length + " species" : ""}${((s.sidebar || {}).custom || []).length ? ", " + s.sidebar.custom.length + " trackers" : ""}${s.avatar && s.avatar.name ? ", a starter avatar (" + esc(s.avatar.name) + ")" : ""}. How do you want to begin?</p>${(s.import_notes || []).map((n) => `<p class="budgetnote warn">⚠ ${esc(n)}</p>`).join("")}
-    ${(s.import_notes || []).map((n) => `<p class="hint">⚠ ${esc(n)}</p>`).join("")}
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button class="primary" id="pkScratch">Start from scratch</button><button id="pkSave">Import a save…</button></div>
+    <div class="actions left"><button class="primary" id="pkScratch">Start from scratch</button><button id="pkSave">Import a save…</button></div>
     <p class="hint">A save is a game you already played elsewhere (a summary, or the whole story). It continues this story from where you left off.</p>`);
   $("pkScratch").onclick = async () => { closeModal(); await openStory(s.id); hideHome(); };
   $("pkSave").onclick = () => showImport(list, { into: s.id, intoTitle: s.title });
@@ -304,7 +303,7 @@ async function showStorage() {
   modal(`<h2>🗂 Storage</h2>
     <h3>Recently deleted stories</h3>
     ${del.length ? del.map((d) => `<div class="aiBox"><b>${esc(d.title)}</b> <small class="muted">${d.turns} turn${d.turns === 1 ? "" : "s"} · deleted ${new Date(d.when * 1000).toLocaleString()} · ${d.pictures_kept ? "pictures kept" : "pictures deleted"}</small>
-      <div class="actions" style="justify-content:flex-start;margin-top:6px"><button data-restore="${esc(d.id)}">Restore</button><button class="danger" data-forget="${esc(d.id)}">Delete forever</button></div></div>`).join("")
+      <div class="actions left"><button data-restore="${esc(d.id)}">Restore</button><button class="danger" data-forget="${esc(d.id)}">Delete forever</button></div></div>`).join("")
       : '<p class="hint">None. When you delete a story, a copy is kept here so you can bring it back.</p>'}
     <h3>Kept saves</h3>
     <p class="hint">${rep.saves ? `Copies of imported saves use ${fmtBytes(rep.saves)}.` : "None."} <button id="stSaves">💾 Open kept saves</button></p>

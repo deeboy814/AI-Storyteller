@@ -27,7 +27,7 @@ async function showUsage(opts = {}) {
     <details><summary>Prices ($ per million tokens; per picture for pictures)</summary>
       <p class="hint">Built in (Claude): ${r.default_prices.map((p) => `${esc(p.match)} ${p.input}/${p.output}`).join(" · ")}. Add rows for ChatGPT, Gemini, Grok and picture makers, or to override a built-in price. The first matching row wins.</p>
       <table class="utab" id="uPrices"><tr><th>Model contains</th><th>Kind</th><th>In</th><th>Out</th><th>Cached in</th><th>Per pic</th></tr>${(r.prices || []).map(priceRow).join("")}</table>
-      <div class="actions" style="justify-content:flex-start"><button id="uAdd">+ Add price</button><button class="primary" id="uSave">Save prices</button></div></details>
+      <div class="actions left"><button id="uAdd">+ Add price</button><button class="primary" id="uSave">Save prices</button></div></details>
     <div class="actions"><button id="mClose">Close</button></div>`);
   $("mClose").onclick = closeModal;
   api("/budget").then((b) => { const p = (k, t) => (b[k].limit > 0 ? `${t}: $${b[k].spent.toFixed(2)} of $${b[k].limit.toFixed(2)} (${b[k].pct}%)` : `${t}: $${b[k].spent.toFixed(2)}, no limit`); $("uBudget").innerHTML = `${p("daily", "Today")} · ${p("monthly", "This month")} <button id="uBudSet">Spending limits…</button>`; $("uBudSet").onclick = () => showSettings("Memory"); }).catch(() => {});

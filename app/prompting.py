@@ -606,7 +606,7 @@ def picture_reminder(story: dict) -> str:
     return ("[PICTURE REMINDER, for the narrator only] " + " ".join(lines)) if lines else ""
 
 
-# Narration style: one-click choices per story (Player → Notes). Each option adds a short standing instruction; "" (As the story is written) adds nothing.
+# Narration style: one-click choices per story (📝 Story → Narration). Each option adds a short standing instruction; "" (As the story is written) adds nothing.
 STYLE_PRESETS = {
     "tone": {"label": "Tone", "options": [
         ("", "As the story is written", ""),
@@ -637,6 +637,36 @@ STYLE_PRESETS = {
         ("dialogue", "Dialogue-driven", "Let dialogue carry the scene: characters talk more and the narration between their lines stays brief."),
         ("literary", "Literary", "Write with a literary voice: varied rhythm, interior life and carefully chosen imagery."),
     ]},
+    "pov": {"label": "Point of view", "options": [
+        ("", "As the story is written", ""),
+        ("second", "Second person (you)", "Narrate in the second person: the player character is \"you\"."),
+        ("first", "First person (I)", "Narrate in the first person, as the player character telling their own story (\"I\"). This is only the voice: still never decide what they do or say beyond what the rules allow."),
+        ("third", "Third person (he, she, they)", "Narrate in the third person: call the player character by name and by their pronouns, never \"you\"."),
+    ]},
+    "tense": {"label": "Tense", "options": [
+        ("", "As the story is written", ""),
+        ("present", "Present (walks)", "Narrate in the present tense."),
+        ("past", "Past (walked)", "Narrate in the past tense."),
+    ]},
+    "challenge": {"label": "Challenge", "options": [
+        ("", "As the story is written", ""),
+        ("gentle", "Gentle (hard to fail)", "Keep the challenge gentle: sensible plans work, setbacks are small and can be mended, and the player character does not die or lose something for good."),
+        ("fair", "Fair (choices matter)", "Keep the challenge fair: good ideas are rewarded, careless ones have a cost, and real danger is hinted at before it strikes."),
+        ("hard", "Hard (setbacks are common)", "Make the challenge hard: opponents are capable, resources run short, plans often go partly wrong, and mistakes have lasting consequences."),
+        ("deadly", "Deadly (your character can die)", "Make the stakes deadly: the world does not protect the player character, and a bad enough decision can kill them or end the story. Never soften an earned defeat, but always leave a way to see the danger coming."),
+    ]},
+    "initiative": {"label": "Who moves the plot", "options": [
+        ("", "As the story is written", ""),
+        ("player", "Me (the world waits for me)", "Let the player lead: describe the world and answer what they do, but do not start new plot threads, surprise arrivals or emergencies on your own."),
+        ("shared", "Both", "Share the lead: follow the player's plans, and now and then let the world bring something of its own."),
+        ("world", "The world (things keep happening)", "Let the world drive events: characters follow their own plans, news and trouble arrive uninvited, and events move on when the player waits."),
+    ]},
+    "violence": {"label": "Violence", "options": [
+        ("", "As the story is written", ""),
+        ("mild", "Mild (little is shown)", "Keep violence mild: no gore or lingering on injuries; cut away from the worst and show the outcome instead."),
+        ("moderate", "Moderate", "Keep violence moderate: fights have weight and injuries hurt, without gory detail."),
+        ("graphic", "Graphic", "Violence may be graphic: show injuries and their effects plainly when the story calls for it."),
+    ]},
     "sarcasm": {"label": "Sarcasm", "options": [
         ("", "None (as the story is written)", ""),
         ("dry", "Dry wit", "Let the narration be dryly witty: now and then a deadpan understatement or an ironic aside, never more than one or two a reply, and never at the cost of the scene."),
@@ -654,9 +684,17 @@ STYLE_PRESETS = {
 }
 
 
+# Narration choices the player writes in their own words (kept in the same "style" part of the story): key -> longest text
+STYLE_TEXTS = {"language": 60, "avoid": 600}
+
+
 def clean_style(v) -> dict:
     """Keep only known style choices."""
     out = {}
+    for k, most in STYLE_TEXTS.items():
+        text = " ".join(str((v or {}).get(k) or "").split())[:most].strip()
+        if text:
+            out[k] = text
     for k, grp in STYLE_PRESETS.items():
         val = str((v or {}).get(k) or "")
         if val and any(o[0] == val for o in grp["options"]):
@@ -666,9 +704,28 @@ def clean_style(v) -> dict:
 
 def style_block(story: dict) -> str:
     lines = [o[2] for k, grp in STYLE_PRESETS.items() for o in grp["options"] if o[0] and o[0] == (story.get("style") or {}).get(k)]
+    own = story.get("style") or {}
+    if own.get("language"):
+        lines.append(f"Write the narration and everything characters say in {own['language']}. Keep names, tags, status-line labels and any other format the story or the app requires exactly as given.")
+    if own.get("avoid"):
+        lines.append("Leave these out of the story entirely; do not mention them, hint at them or steer toward them: " + own["avoid"])
     if not lines:
         return ""
-    return ("=== NARRATION STYLE (chosen by the player; follow it every turn, but the story's own rules and required formats come first) ===\n" + "\n".join("- " + x for x in lines))
+    return ("=== NARRATION STYLE (chosen by the player; follow it every turn, but the story's own rules and required formats come first" + (
+                ". Exception: the point of view, tense and language chosen here replace whatever the story prompt says about them" if any(own.get(k) for k in ("pov", "tense", "language")) else "")
+            + ") ===\n" + "\n".join("- " + x for x in lines))
+
+
+def voice_reminder(story: dict) -> str:
+    """Goes with the newest message. The replies before a change of voice, and often the story prompt too, are in the old one, and a narrator copies what it
+    last wrote rather than a rule far back in the request."""
+    own = clean_style(story.get("style"))
+    bits = [o[2] for k in ("pov", "tense") for o in STYLE_PRESETS[k]["options"] if o[0] and o[0] == own.get(k)]
+    if own.get("language"):
+        bits.append(f"Write in {own['language']}; names, tags and status-line labels stay as they are.")
+    if own.get("avoid"):
+        bits.append("Leave out: " + own["avoid"] + ".")
+    return ("[VOICE OF THIS REPLY, chosen by the player. It replaces what the story prompt says and what earlier replies did: " + " ".join(bits) + "]") if bits else ""
 
 
 def engine_rules(story: dict) -> tuple[str, str | None]:
@@ -743,6 +800,9 @@ def build(story: dict, beats_note: str = "", local: bool = False) -> Built:
     rem = picture_reminder(story)
     if rem:
         tail = (tail + "\n\n" if tail else "") + rem
+    voice = voice_reminder(story)
+    if voice:
+        tail = (tail + "\n\n" if tail else "") + voice
     if local:      # Local-model mode: steadier prose from code (no AI call)
         for note in (localfix.repeat_note(story), localfix.length_note(story)):
             if note:
@@ -926,13 +986,13 @@ def summary_append_request(head: str, last_entries: list[str], turns: list[dict]
     return [{"role": "user", "content": content}]
 
 
-def char_memory_on() -> bool:
-    cfg = store.load_config()
+def char_memory_on(story: dict | None = None) -> bool:
+    cfg = store.story_config(store.load_config(), story)
     return bool(cfg.get("char_memory", True)) and cfg.get("events_mode", "every") == "every"
 
 
-def summary_system() -> str:
-    return SUMMARY_SYSTEM_LEAN if char_memory_on() else SUMMARY_SYSTEM
+def summary_system(story: dict | None = None) -> str:
+    return SUMMARY_SYSTEM_LEAN if char_memory_on(story) else SUMMARY_SYSTEM
 
 
 def _ev_lines(ch: dict, recent: int) -> list[str]:
@@ -988,9 +1048,9 @@ def _fmt_ev(e: dict, cap: int) -> str:
 def memory_block(story: dict) -> str:
     """What the narrator is reminded of about the characters in this scene (newest turn only, so the cached part of the prompt stays unchanged). Each
     character gets their newest events first, then their condensed history from the newest line backwards, until their share of the size runs out."""
-    if not char_memory_on():
+    if not char_memory_on(story):
         return ""
-    total, per = MEMORY_SIZES.get(store.load_config().get("char_memory_size", "medium"), MEMORY_SIZES["medium"])
+    total, per = MEMORY_SIZES.get(store.story_config(store.load_config(), story).get("char_memory_size", "medium"), MEMORY_SIZES["medium"])
     rows, size = [], 0
     for c in scene_cast(story)[:7]:
         evs = c.get("events") or []

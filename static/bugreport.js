@@ -17,7 +17,7 @@ async function showBugReport(back) {
     <label class="chk"><input type="checkbox" id="bgLogs" checked> Include the last lines of the server log (personal data removed)</label>
     <div class="hint" id="bgMsg"></div>
     <div id="bgOut"></div>
-    <div class="actions"><button id="bgBack">Close</button><span style="flex:1"></span><button class="primary" id="bgGo">Create the report</button></div>`);
+    <div class="actions"><button id="bgBack">Close</button><span class="grow"></span><button class="primary" id="bgGo">Create the report</button></div>`);
   $("bgBack").onclick = () => (back ? back() : closeModal());
   $("bgGo").onclick = async (e) => {
     e.target.disabled = true; $("bgMsg").textContent = "Collecting and cleaning…"; $("bgOut").innerHTML = "";
@@ -31,7 +31,7 @@ async function showBugReport(back) {
         <div class="trow"><b>Personal data removed</b><div class="hint">${Object.keys(r.removed || {}).length ? Object.entries(r.removed).map(([k, v]) => `${v} ${esc(k)}`).join(", ") : "Nothing personal was found."}${(r.blocked_files || []).length ? ` · left out because it could not be made safe: ${r.blocked_files.map(esc).join(", ")}` : ""}</div></div>
         <div class="trow"><b>What is in the file</b><div class="hint">${r.files.map((f) => `${esc(f.name)} (${kb(f.size)})`).join(" · ")}</div>
           <details><summary>Read the summary (REPORT.md)</summary><pre style="white-space:pre-wrap;max-height:260px;overflow:auto;font-size:12px">${esc(r.report_md)}</pre></details></div>
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><a class="btnlike primary" id="bgDl" href="/api/bug-report/${esc(r.id)}/download" download="${esc(r.filename)}">⬇ Download the .zip</a>
+        <div class="actions left"><a class="btnlike primary" id="bgDl" href="/api/bug-report/${esc(r.id)}/download" download="${esc(r.filename)}">⬇ Download the .zip</a>
           <a class="btnlike" href="https://github.com/deeboy814/AI-Storyteller/issues/new" target="_blank" rel="noopener">Open the issue page on GitHub</a></div>
         <p class="hint">On the issue page, describe the problem in your own words and attach the .zip (drag it into the box). Nothing was uploaded by the app.</p>`;
     } catch (err) { $("bgMsg").textContent = err.message; }

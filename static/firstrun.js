@@ -62,7 +62,7 @@ function frHeader(w, title, sub) {
   return `<h2>${title}</h2><div class="frprog">${all.map((s, n) => `<span class="${n < i ? "done" : n === i ? "on" : ""}"></span>`).join("")}<small class="hint">Step ${i + 1}${w.step === "start" ? "" : ` of ${all.length}`}</small></div>${sub ? `<p class="hint">${sub}</p>` : ""}`;
 }
 function frNav(backTo, nextLabel, nextId = "frNext", extra = "") {
-  return `<div class="actions sticky"><button id="frLater" title="Close the guide. It opens again next time until you finish or press “Don't show again”.">Later</button>${FR.w && !FR.w.reconnect ? '<button id="frNever" title="Close the guide for good. You can open it again from ⚙ Settings → AI models.">Don\'t show again</button>' : ""}<span style="flex:1"></span>${extra}${backTo ? `<button id="frBack">← Back</button>` : ""}${nextLabel ? `<button class="primary" id="${nextId}">${nextLabel}</button>` : ""}</div>`;
+  return `<div class="actions sticky"><button id="frLater" title="Close the guide. It opens again next time until you finish or press “Don't show again”.">Later</button>${FR.w && !FR.w.reconnect ? '<button id="frNever" title="Close the guide for good. You can open it again from ⚙ Settings → AI models.">Don\'t show again</button>' : ""}<span class="grow"></span>${extra}${backTo ? `<button id="frBack">← Back</button>` : ""}${nextLabel ? `<button class="primary" id="${nextId}">${nextLabel}</button>` : ""}</div>`;
 }
 function frBindNav(backTo) {
   if ($("frLater")) $("frLater").onclick = () => frClose(false);
@@ -112,7 +112,7 @@ function frPrompt() {
   modal(`${frHeader(w, "Your story prompt", "The prompt is what the narrator reads every turn: the world, the characters, the rules and the writing style. Paste one, or start from the example. You can add a cast, an opening scene, trackers and more later in 📝 Story.")}
     <label>Title</label><input id="frTitle" maxlength="120" value="${esc(w.title)}" placeholder="e.g. The Lighthouse Keepers">
     <label>Story prompt</label><textarea id="frPrompt" rows="12" placeholder="The world, the characters, the rules and the writing style. {{user}} or {user} stands for your character.">${esc(w.prompt)}</textarea>
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap">${hasEx ? '<button type="button" id="frEx">Use the example prompt</button>' : ""}<label class="btnlike" title="Load a .txt or .md file">Load a file…<input type="file" id="frFile" accept=".txt,.md,text/plain,text/markdown" hidden></label><span class="hint" id="frSeen"></span></div>
+    <div class="actions left">${hasEx ? '<button type="button" id="frEx">Use the example prompt</button>' : ""}<label class="btnlike" title="Load a .txt or .md file">Load a file…<input type="file" id="frFile" accept=".txt,.md,text/plain,text/markdown" hidden></label><span class="hint" id="frSeen"></span></div>
     <label class="chk top"><input type="checkbox" id="frNsfw" ${w.nsfw ? "checked" : ""}><span><b>This story has adult (18+) content</b><span class="hint">Only used to suggest an AI that allows it (many online services refuse explicit scenes). The story's own set-up window asks again, and it can be changed any time.</span></span></label>
     ${frNav("start", "Next: choose the narrator →")}`);
   frBindNav("start");
@@ -147,7 +147,7 @@ function frPrompt() {
 function frPack() {
   const w = FR.w;
   modal(`${frHeader(w, "Open a story package", "Pick the package's .zip file. It is added as a new story with its cast, pictures, trackers and everything else it carries.")}
-    <div class="actions" style="justify-content:flex-start"><label class="btnlike primary">Choose a .zip…<input type="file" id="frZip" accept=".zip,application/zip" hidden></label><span class="hint" id="frZipNote"></span></div>
+    <div class="actions left"><label class="btnlike primary">Choose a .zip…<input type="file" id="frZip" accept=".zip,application/zip" hidden></label><span class="hint" id="frZipNote"></span></div>
     ${frNav("start", null)}`);
   frBindNav("start");
   $("frZip").onchange = async (e) => {
@@ -169,7 +169,7 @@ function frRestore() {
   modal(`${frHeader(w, "Restore from a backup", "Brings back your stories, pictures, avatars, libraries and settings from a backup made by this app. Your settings come back too, so after the restore the guide only asks for anything missing (API keys are not in a backup unless you ticked “Include API keys”).")}
     <h3>A backup .zip</h3>
     <div class="hint">A file made with <b>Download a backup</b> (or <b>Download .zip</b> in the backup list). Automatic backups are <code>storyteller-backup-….json</code> files instead: use the folder box below for those.</div>
-    <div class="actions" style="justify-content:flex-start"><label class="btnlike">Choose a backup .zip…<input type="file" id="frBkZip" accept=".zip,application/zip" hidden></label></div>
+    <div class="actions left"><label class="btnlike">Choose a backup .zip…<input type="file" id="frBkZip" accept=".zip,application/zip" hidden></label></div>
     <h3>A backup folder</h3>
     <div class="hint">Type where it is on this computer: the backup folder itself (copied whole, with its <code>storyteller-files</code> folder), or simply your old AI Storyteller folder. The app looks in its <code>data/backups/full</code> and a few folders below.</div>
     <div class="aiKey"><input id="frBkDir" value="${esc(w.bkTyped || st.dir || "")}" placeholder="/media/you/Backup/storyteller or D:\\Backups\\storyteller"><button type="button" id="frBkLook">Look for backups</button></div>
@@ -299,11 +299,11 @@ async function frAI() {
       : `<div class="aiBox"><b>Connect an AI first.</b><div class="hint">Nothing can write the story yet. Paste an API key for an online service below (a few cents per turn, billed by the company), or install Ollama for free local models.</div></div>`}
     <div id="frNotes">${frStoryNotes(w.pick).map((n) => `<div class="budgetnote warn">⚠ ${esc(n)}</div>`).join("")}</div>
     ${pickedLocal ? `<label class="chk top"><input type="checkbox" id="frLocal" ${w.localMode || !config.setup_done ? "checked" : ""}><span><b>Turn on Local-model mode</b><span class="hint">Steadier writing from small local models: keeps each request inside the model's window, folds older history into the summary sooner and runs helper jobs one at a time. Settings → Local models.</span></span></label>` : ""}
-    ${pickedLocal && info.a.tokens && frCtxNeed(info.a.tokens) > (config.num_ctx || 8192) ? `<label class="chk top"><input type="checkbox" id="frCtx" ${w.raiseCtx ? "checked" : ""}><span><b>Raise Context size to ${frCtxNeed(info.a.tokens).toLocaleString()}</b><span class="hint">Needs more video memory. Lower it later in ⚙ Settings → Story &amp; narration if replies get slow.</span></span></label>` : ""}
+    ${pickedLocal && info.a.tokens && frCtxNeed(info.a.tokens) > (config.num_ctx || 8192) ? `<label class="chk top"><input type="checkbox" id="frCtx" ${w.raiseCtx ? "checked" : ""}><span><b>Raise Context size to ${frCtxNeed(info.a.tokens).toLocaleString()}</b><span class="hint">Needs more video memory. Lower it later in ⚙ Settings → Local models if replies get slow.</span></span></label>` : ""}
     <details class="fold" ${ideas.length ? "" : "open"}><summary>${ideas.length ? "Add another AI service" : "Connect an AI"}</summary>
       ${noKey.length ? frKeyBoxes(noKey) : '<div class="hint">Every online service already has a key.</div>'}
       ${ol && !ol.ready ? `<div class="hint" style="margin-top:8px"><b>Free local models (Ollama):</b> ${esc(ol.error || "no models installed yet.")} Install it from ollama.com${o.install.length ? `, then in a terminal run <code>${esc(o.install[0].command)}</code> (${o.install[0].size_gb} GB, ${esc(o.install[0].note)})` : ""}, and press Re-scan.</div>` : ""}
-      <div class="actions" style="justify-content:flex-start"><button type="button" id="frRescan">Re-scan this computer</button></div>
+      <div class="actions left"><button type="button" id="frRescan">Re-scan this computer</button></div>
     </details>
     <details class="fold" id="frAdvBox"><summary>Choose each job myself (narrator, helpers, suggested replies)</summary><div id="frAdv"></div></details>
     ${frNav(back, w.pick || w.adv ? "Next: pictures →" : null)}`);
@@ -370,7 +370,7 @@ async function frPics() {
       <details class="fold" ${ideas.length ? "" : "open"}><summary>Add another picture maker</summary>
         ${noKey.length ? frKeyBoxes(noKey) : ""}
         ${comfy && !comfy.ready ? `<div class="hint" style="margin-top:8px"><b>ComfyUI (free, local):</b> ${esc(comfy.error || "not ready.")} ${o.hardware.vram_gb >= 6 ? "Start it, then press Re-scan. 🖼 Picture makers on the Home screen can also start and stop it." : ""}</div>` : ""}
-        <div class="actions" style="justify-content:flex-start"><button type="button" id="frRescan">Re-scan this computer</button></div>
+        <div class="actions left"><button type="button" id="frRescan">Re-scan this computer</button></div>
       </details>
     </div>
     ${frNav("ai", w.reconnect ? "Save" : "Next →")}`);

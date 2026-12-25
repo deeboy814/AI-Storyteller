@@ -26,6 +26,7 @@ function inlineMd(text) {
       let imgs = "";
       l = l.replace(/!\[[^\]]*\]\(portrait:([^)]+)\)/g, (_, spec) => { imgs += portraitHtml(spec); return ""; });
       l = l.replace(/\[\[([^\]\/\n|]{1,40})\/([^\]\n|]{1,90})\]\]/g, (_, n, m) => { imgs += portraitHtml(n.trim() + "/" + m.trim()); return ""; });   // the compact tag the narrator writes while a reply is still streaming
+      l = l.replace(/`\[([A-Z][^\[\]\/\n|:`]{0,39})\/([A-Za-z][^\[\]\n|:`\/]{0,59})\]`\s*/g, (_, n, m) => { imgs += portraitHtml(n.trim() + "/" + m.trim()); return ""; });   // the same tag in the wrong brackets, until the finished reply is tidied
       l = l.replace(/!\[[^\]]*\]\(intro:([^)]+)\)/g, (_, name) => { imgs += introPanelHtml(name); return ""; });
       l = l.replace(/!\[[^\]]*\]\(place:([^)]+)\)/g, (_, name) => { imgs += placeHtml(name); return ""; });
       l = l.replace(/^&gt;\s?/, "");   // "> quote" marker: show the text without it
@@ -37,6 +38,8 @@ function inlineMd(text) {
       l = l.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/\*(.+?)\*/g, "<i>$1</i>").replace(/\u0001/g, "*").trim();
       // Spoken words (in quotes) get a span so the two-tone reading option (Settings > Appearance) can show them brighter than the narration.
       l = l.replace(/(“[^”\n]*”|"[^"\n]*"|«[^»\n]*»)/g, '<span class="dlg">$1</span>');
+      const st = l.match(/^`([^`]+)`$/);      // a whole line in code quotes (a status or quest line): shown without the quote marks, set apart from the story
+      if (st) return imgs + `<p class="statline">${st[1]}</p>`;
       const hm = l.match(/^(#{1,3})\s+(.+)$/);
       return imgs + (hm ? `<h3 class="mdh">${hm[2]}</h3>` : l ? "<p>" + l + "</p>" : "");
     }).join("");
@@ -83,7 +86,7 @@ const fmtN = (n) => (n || 0).toLocaleString();
 // A reply the length limit stopped is saved as it is, so say so under it (this stays after a reload), with a way to carry on.
 function cutLine(u) {
   if (!u || !u.cut) return "";
-  return `<div class="cutnote">✂ This reply stopped at the length limit, so it may be unfinished.${u.thinking ? ` ${fmtN(u.thinking)} of its ${fmtN(u.output)} tokens went on hidden thinking.` : ""} <button class="cutgo" title="Ask the narrator to carry on exactly where it stopped">Continue it</button><span>If this keeps happening, raise Longest reply in ⚙ Settings → Story &amp; narration.</span></div>`;
+  return `<div class="cutnote">✂ This reply stopped at the length limit, so it may be unfinished.${u.thinking ? ` ${fmtN(u.thinking)} of its ${fmtN(u.output)} tokens went on hidden thinking.` : ""} <button class="cutgo" title="Ask the narrator to carry on exactly where it stopped">Continue it</button><span>If this keeps happening, raise Longest reply in 📝 Story → ⚙ Story settings.</span></div>`;
 }
 function usageLine(u) {
   if (!u || !Object.keys(u).length) return "";
@@ -423,10 +426,14 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
         const ev = JSON.parse(line.slice(5));
         // while the reply streams: the picture counters are set to what the final redraw uses, so the pictures shown now are the ones that stay (no swapping), and only changed pieces are redrawn
         if (ev.t === "delta") { acc += ev.v; const ty = $("narrative").querySelector(".typing"); if (ty) { portraitSeed = story.turns.length; portraitCount = 0; newMoodSeen.clear(); patchStream(ty, md(stripState(acc))); } genStatus("writing", stripState(acc).split(/\s+/).filter(Boolean).length); }
+        else if (ev.t === "reset") { acc = ""; genStatus("writing", 0, "That repeated an earlier reply. Writing it again…"); }
         else if (ev.t === "done") story = ev.story;
         else if (ev.t === "error") { failed = ev.v; failBy = ev.by || null; }
         else if (ev.t === "note") srvNote = ev.v;
         else if (ev.t === "status" && ev.v === "remembering" && !acc) genStatus("writing", 0, "Picking memories…");
+        else if (ev.t === "status" && ev.v === "drawing" && !acc) genStatus("writing", 0, "Finishing a picture first (it shares the graphics card)…");
+        else if (ev.t === "status" && ev.v === "loading" && !acc) genStatus("writing", 0, "Loading the story model…");
+        else if (ev.t === "status" && ev.v === "measuring" && !acc) genStatus("writing", 0, "First time with this model: finding its best context size (under a minute)…");
       }
     }
   } catch (e) { failed = e.message; }
@@ -540,15 +547,16 @@ async function undo() {
 
 // ---------- modals ----------
 let artBack = null;   // set while a screen opened from the 🖼 Art menu is showing: a "← Art menu" button on top of it reopens the menu
-let storyNav = null;  // set while a window opened from the 📝 Story button is showing: its tab strip (Story, Narration, Options, Memory, Beats, Endings) goes on top of it
+let storyNav = null;  // set while a window opened from the 📝 Story button is showing: its tab strip (Story, Story settings, Narration, Memory, Beats, Endings) goes on top of it
 let modalDirty = false;
-const STORY_TABS = [["Story", "📝 Story"], ["Narration", "🎙 Narration"], ["Options", "⚙ Writing & panel"], ["Memory", "🧠 Memory"], ["Beats", "📅 Beats"], ["Endings", "🏁 Endings"]];
+const STORY_TABS = [["Story", "📝 Story"], ["Settings", "⚙ Story settings"], ["Narration", "🎙 Narration"], ["Memory", "🧠 Memory"], ["Beats", "📅 Beats"], ["Endings", "🏁 Endings"]];
 // The 📝 Story button: one window with tabs. Each tab is the same screen that used to have its own button.
 function showStoryHub(tab = "Story") {
   if (!story) return editStory(null);                 // no story open: this is where a new one is made
   if (modalDirty && !confirm("Leave without saving the changes on this page?")) return;
+  if (onModalClose) onModalClose();                   // e.g. undo an unsaved look preview before another tab opens
   storyNav = tab;
-  ({ Story: () => editStory(story), Narration: () => showNarration(), Options: () => showSettings("Story", { only: true }), Memory: () => showMemory(), Beats: () => showBeats(), Endings: () => showEndings() }[tab] || (() => editStory(story)))();
+  ({ Story: () => editStory(story), Narration: () => showNarration(), Settings: () => showStorySettings(), Memory: () => showMemory(), Beats: () => showBeats(), Endings: () => showEndings() }[tab] || (() => editStory(story)))();
 }
 function modal(html) {
   $("modalCard").className = "card"; $("modalCard").innerHTML = html; $("modal").classList.remove("hidden");
@@ -594,7 +602,7 @@ function showImport(list, opts = {}) {
   let mode = "summary";
   const rec = (config.default_models || {}).recaps || config.active || {};
   const modelOpts = models.map((m) => `<option value="${esc(m.provider)}|${esc(m.model)}" ${rec.provider === m.provider && rec.model === m.model ? "selected" : ""}>${esc(m.provider_name)}: ${esc(m.model)}</option>`).join("");
-  modal(`<h2>Import a save</h2>
+  modal(`<h2>📥 Import a save</h2>
     ${opts.into ? `<p class="hint">The save continues <b>${esc(opts.intoTitle || "this story")}</b>: its prompt, cast and media stay as they are.</p>` : ""}
     <div id="iStoryBox"${opts.into ? ' class="hidden"' : ""}><h3>Story</h3>
     <label>Title</label><input id="iTitle" placeholder="e.g. My Story (turn 40)">
@@ -613,8 +621,8 @@ function showImport(list, opts = {}) {
     <div id="pFull" class="hidden">
       <label>The story so far: paste it, or load a text file. Text labelled <code>PLAYER:</code> / <code>NARRATOR:</code> (or You / Assistant, Human / AI, Me / GM…) keeps the last few turns word for word; plain prose keeps its last few paragraphs as the scene in progress; JSON chat exports (ChatGPT, Claude, SillyTavern…) are read directly; everything before that is summarized.</label>
       <textarea class="short" id="iFull" style="min-height:160px"></textarea>
-      <div class="actions" style="justify-content:flex-start"><label class="btnlike">Load a .txt / .md / .json file…<input type="file" id="iFile" accept=".txt,.md,.json,.jsonl,text/plain,text/markdown,application/json" hidden></label><span class="hint" id="iCount"></span></div>
-      <p class="hint">The text is cut into parts of about 14,000 characters and summarized one part at a time, each building on the last. A cheaper model is fine; a stronger one keeps more detail. You can edit the result afterwards (👤 Player → Memory).</p>
+      <div class="actions left"><label class="btnlike">Load a .txt / .md / .json file…<input type="file" id="iFile" accept=".txt,.md,.json,.jsonl,text/plain,text/markdown,application/json" hidden></label><span class="hint" id="iCount"></span></div>
+      <p class="hint">The text is cut into parts of about 14,000 characters and summarized one part at a time, each building on the last. A cheaper model is fine; a stronger one keeps more detail. You can edit the result afterwards (📝 Story → Memory).</p>
     </div>
     <label>Latest status panel (optional; it sets the side panel's starting values, e.g. day, place, relationships. If you leave it empty, the last status panel found in the text, or in the final turn, is used)</label>
     <textarea class="short" id="iPanel" style="min-height:90px"></textarea>
@@ -678,7 +686,7 @@ function showImportRedo(sid, warnings, redo) {
     <p style="white-space:pre-wrap">${warnings.map(esc).join("\n\n")}</p>
     <p>Still to do: <b id="rdLeft">${left(redo)}</b>. The story was imported and is open; everything else is already in it.</p>
     <label>Give it to another AI</label><select id="rdModel" style="width:100%"><option value="">Choose an AI…</option>${opts}</select>
-    <p class="hint">Only the declined parts are sent. Adult text is sent as the save states it, so pick an AI that allows it. You can also leave this and add the missing events under 👤 Player → Memory.</p>
+    <p class="hint">Only the declined parts are sent. Adult text is sent as the save states it, so pick an AI that allows it. You can also leave this and add the missing events under 📝 Story → Memory.</p>
     <div id="rdProg" class="hint"></div>
     <div class="actions"><button id="rdClose">Keep it as it is</button><button class="primary" id="rdGo">Try this AI</button></div>`);
   $("rdClose").onclick = closeModal;
@@ -698,14 +706,18 @@ function showImportRedo(sid, warnings, redo) {
   };
 }
 
-// Player panel: Avatar (your character's sheet + picture) and User Notes (standing instructions).
+// The Avatar window: your character's sheet and picture.
 // Both are sent to the model every turn, along with the story prompt and memory.
-function styleChosen() { const o = {}; document.querySelectorAll("[data-style]").forEach((s) => { if (s.value) o[s.dataset.style] = s.value; }); return o; }
+function styleChosen() { const o = {}; document.querySelectorAll("[data-style]").forEach((s) => { const v = s.value.trim(); if (v) o[s.dataset.style] = v; }); return o; }
 async function fillStyleBoxes() {
   const box = $("styleBoxes"); if (!box) return;
   try {
     const P = await api("/style-presets"), cur = (story && story.style) || {};
-    box.innerHTML = Object.entries(P).map(([k, g]) => `<label>${esc(g.label)}</label><select data-style="${k}">${g.options.map((o) => `<option value="${esc(o.id)}" title="${esc(o.hint)}" ${o.id === (cur[k] || "") ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select>`).join("");
+    const pick = (k) => `<div class="field"><label>${esc(P[k].label)}</label><select data-style="${k}">${P[k].options.map((o) => `<option value="${esc(o.id)}" title="${esc(o.hint)}" ${o.id === (cur[k] || "") ? "selected" : ""}>${esc(o.name)}</option>`).join("")}</select></div>`;
+    const groups = [["Voice", ["pov", "tense", "prose", "length"]], ["Mood", ["tone", "pacing", "sarcasm", "fourth_wall"]], ["Play", ["challenge", "initiative", "violence"]]];
+    const rest = Object.keys(P).filter((k) => !groups.some(([, ks]) => ks.includes(k))); if (rest.length) groups.push(["More", rest]);
+    box.innerHTML = groups.map(([name, ks]) => `<h3>${name}</h3><div class="grid2">${ks.filter((k) => P[k]).map(pick).join("")}${name === "Voice" ? `<div class="field"><label>Language</label><input data-style="language" maxlength="60" list="langList" value="${esc(cur.language || "")}" placeholder="As the story is written"><datalist id="langList">${["English", "British English", "Spanish", "French", "German", "Italian", "Portuguese", "Dutch", "Polish", "Japanese", "Korean", "Chinese"].map((l) => `<option value="${l}">`).join("")}</datalist></div>` : ""}</div>`).join("")
+      + `<h3>Leave out</h3><div class="field"><label>Things this story should never contain</label><textarea class="short" data-style="avoid" rows="2" maxlength="600" placeholder="e.g. spiders, harm to animals, love triangles">${esc(cur.avoid || "")}</textarea><div class="hint">The narrator is told every turn to leave these out and not to steer toward them.</div></div>`;
   } catch (e) { box.innerHTML = `<span class="hint">Could not load the styles: ${esc(e.message)}</span>`; }
   // Previews: this story's narrator writes a few lines of the current moment with the options as chosen right now (even before Save).
   const run = async (only, btn) => {
@@ -733,8 +745,8 @@ function showPlayer(tab = "Avatar") {
       ${config.avatar_library ? avatarLibraryRow() : ""}
       <div class="avrow"><div id="avPreview">${preview()}</div>
         <div><input type="file" id="avFile" accept="image/png,image/jpeg,image/webp,image/gif" style="padding:4px">${story && story.avatar_image ? videoBar(story.avatar_image) : ""}
-        <div class="actions" style="justify-content:flex-start;margin-top:8px"><button id="avGen" title="Draws four pictures from the Avatar fields below with this story's picture maker, and you pick one">✨ Draw 4 options from the info below</button><button class="danger" id="avRemove">Remove image</button></div>
-        <div class="actions" style="justify-content:flex-start;margin-top:4px"><button id="avBuild" title="Only have a name? The text model fills the empty boxes below from the story prompt, and you review them before saving">🪄 Build from story</button><span class="hint" id="avBuildNote"></span></div>
+        <div class="actions left"><button id="avGen" title="Draws four pictures from the Avatar fields below with this story's picture maker, and you pick one">✨ Draw 4 options from the info below</button><button class="danger" id="avRemove">Remove image</button></div>
+        <div class="actions left"><button id="avBuild" title="Only have a name? The text model fills the empty boxes below from the story prompt, and you review them before saving">🪄 Build from story</button><span class="hint" id="avBuildNote"></span></div>
         <div id="avCand" class="hint">Upload your own, or generate one from the name, age, gender and appearance below (a safe-for-work description is written from them first). Uploads and removals apply immediately (PNG/JPEG/WebP/GIF, up to 8 MB). The picture also joins the Cast as you, so scenes can use it as a face reference; whether it is shown in scenes is up to your story prompt.</div></div></div>
       ${field("name", "Name (replaces {user} in the story prompt)")}
       <div class="grid2" style="grid-template-columns:1fr 1fr">${field("gender", "Gender")}${field("age", "Age")}</div>
@@ -764,7 +776,7 @@ function showPlayer(tab = "Avatar") {
   const showAvOpts = () => {
     $("avCand").innerHTML = avOpts.length ? `<b>Pick a picture.</b> Nothing is saved until you choose one.
       <div class="gallery">${avOpts.map((u) => `<figure><img loading="lazy" src="${thumbUrl(u, 480)}" alt=""><figcaption><button class="primary avUse" data-url="${esc(u)}">Use this one</button></figcaption></figure>`).join("")}</div>
-      <div class="actions" style="justify-content:flex-start"><button id="avMore">Draw 4 more</button><button id="avDiscard">Discard</button></div><div class="hint">Drawn from: ${esc(avLook)}</div>` : "";
+      <div class="actions left"><button id="avMore">Draw 4 more</button><button id="avDiscard">Discard</button></div><div class="hint">Drawn from: ${esc(avLook)}</div>` : "";
     document.querySelectorAll(".avUse").forEach((b) => b.onclick = async () => {
       try { story = await api(`/stories/${story.id}/avatar-image/use`, { method: "POST", body: { look: avLook, url: b.dataset.url } }); avOpts = []; refresh(); $("avCand").textContent = "Saved as your avatar (and added to the Cast as you)."; }
       catch (err) { $("avCand").textContent = err.message; }
@@ -808,14 +820,15 @@ function showPlayer(tab = "Avatar") {
 // 📝 Story → Narration: the one-click narration styles (with previews) and the standing instructions for the narrator.
 function showNarration() {
   if (!story) return;
-  modal(`<h2>Narration</h2>
-      <label>Narration style</label>
-      <div id="styleBoxes" class="chkgrid" style="grid-template-columns:1fr 2fr"><span class="hint">Loading…</span></div>
-      <p class="hint">One-click choices for this story. "As the story is written" leaves it to the story prompt. The story's own rules and formats always come first.</p>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button type="button" id="pvAll" title="The narrator writes a few lines of the story's current moment with every option chosen above (one small model call, nothing is saved)">▶ Preview narration</button><button type="button" id="pvSarcasm" title="A few lines with only the Sarcasm choice">▶ Preview sarcasm</button><button type="button" id="pvWall" title="A few lines with only the Fourth wall choice">▶ Preview fourth wall</button></div>
+  modal(`<h2>🎙 Narration</h2>
+      <p class="hint">How this story is told. "As the story is written" leaves a choice to the story prompt. Point of view, tense and language chosen here replace the prompt's own; otherwise its rules and formats come first. Changes apply from the next turn.</p>
+      <div id="styleBoxes"><span class="hint">Loading…</span></div>
+      <div class="actions left"><button type="button" id="pvAll" title="The narrator writes a few lines of the story's current moment with every option chosen above (one small model call, nothing is saved)">▶ Preview narration</button><button type="button" id="pvSarcasm" title="A few lines with only the Sarcasm choice">▶ Preview sarcasm</button><button type="button" id="pvWall" title="A few lines with only the Fourth wall choice">▶ Preview fourth wall</button></div>
       <div id="pvOut" class="aiBox hidden" role="status"></div>
-    <div class="actions"><button id="mClose">Cancel</button><button class="primary" id="mSave">Save</button></div>`);
+      <p class="hint">Your own standing instructions are in <button type="button" class="mini" id="nNotes">User notes…</button></p>
+    <div class="actions sticky"><button id="mClose">Cancel</button><button class="primary" id="mSave">Save</button></div>`);
   fillStyleBoxes();
+  $("nNotes").onclick = () => { if (modalDirty && !confirm("Leave without saving the changes on this page?")) return; storyNav = null; showPlayer("Notes"); };
   $("mClose").onclick = closeModal;
   $("mSave").onclick = async () => {
     story = await api(`/stories/${story.id}/player`, { method: "PUT", body: { avatar: story.avatar || {}, user_notes: story.user_notes || "", style: styleChosen() } });
@@ -833,7 +846,8 @@ function currentChoices() { // what this story uses right now, including older s
   if (out.images && !out.images.model) out.images = null;
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v));
 }
-async function showSettings(tab = "AI", opts = {}) {
+// ⚙ Settings: what applies to the whole app. What one story sets for itself is under 📝 Story → ⚙ Story settings (storysettings.js).
+async function showSettings(tab = "AI") {
   config = await api("/config");
   const provHtml = (p, i) => `<div class="prov" data-i="${i}"><label>Provider name</label><input data-f="name" value="${esc(p.name)}">
     <div class="grid2" style="grid-template-columns:1fr 2fr"><div><label>Type</label><select data-f="type"><option value="ollama">ollama (local)</option><option value="anthropic">anthropic (Claude)</option><option value="openai">openai-compatible</option></select></div>
@@ -842,15 +856,14 @@ async function showSettings(tab = "AI", opts = {}) {
     <label>Models (comma-separated${p.type === "ollama" ? "; installed ones are found automatically" : "; found automatically once a key is saved"})</label><input data-f="models" value="${esc((p.models || []).join(", "))}">
     <div class="actions" style="margin-top:8px"><button class="danger" data-rm="${i}">Remove provider</button></div></div>`;
   const field = (label, control, help = "") => `<div class="field"><label>${label}</label>${control}${help ? `<div class="hint">${help}</div>` : ""}</div>`;
-  modal(`<h2>${opts.only ? "Writing & side panel" : "⚙ Settings"}</h2>
-    <div class="tabs"><button class="tab stt" data-t="AI">AI models</button><button class="tab stt" data-t="Story">Story &amp; narration</button><button class="tab stt" data-t="Memory">Memory &amp; cost</button><button class="tab stt" data-t="Appearance">Appearance</button><button class="tab stt" data-t="Phone">Phone &amp; tablet</button><button class="tab stt" data-t="Local">Local models</button><button class="tab stt" data-t="Backup">Libraries &amp; backup</button></div>
+  modal(`<div class="headrow"><h2>⚙ Settings</h2><button type="button" id="sFind">🔎 Find a setting…</button></div>
+    <div class="tabs"><button class="tab stt" data-t="AI">AI models</button><button class="tab stt" data-t="Story">Story defaults</button><button class="tab stt" data-t="Memory">Memory &amp; cost</button><button class="tab stt" data-t="Appearance">Appearance</button><button class="tab stt" data-t="Phone">Phone &amp; tablet</button><button class="tab stt" data-t="Local">Local models</button><button class="tab stt" data-t="Backup">Backup &amp; updates</button></div>
 
     <div class="stpane" data-p="AI">
       <h3>Which AI does what${story ? ` in “${esc(story.title)}”` : ""}</h3>
-      <div id="aiPick"></div><div id="aiPickImg" class="hidden"></div>
-      <div id="artStyleBox"></div>
+      <div id="aiPick"></div>
       <div class="hint">${story ? "Saved for this story, and used as the starting choice for new stories." : "Used as the starting choice for new stories (open a story to change it for that story)."}</div>
-      <div class="actions" style="justify-content:flex-start"><button type="button" id="sGuide" title="The welcome guide: suggests a narrator and a picture maker for a story and this computer, and can restore a backup">🧭 Run the welcome guide again</button></div>
+      <div class="actions left"><button type="button" id="sGuide" title="The welcome guide: suggests a narrator and a picture maker for a story and this computer, and can restore a backup">🧭 Run the welcome guide again</button></div>
       <h3>Claude's thinking</h3>
       <div class="grid2">${field("Thinking", '<select id="sThink"><option value="off">Lowest available</option><option value="on">On (more tokens)</option></select>', "Extra private reasoning before replying. Costs output tokens.")}
         ${field("Effort", '<select id="sEffort"><option value="low">Low (recommended)</option><option value="medium">Medium</option><option value="high">High</option></select>', "Low keeps hidden thinking short.")}
@@ -858,29 +871,23 @@ async function showSettings(tab = "AI", opts = {}) {
       <h3>Providers</h3>
       <div class="hint">Connections to AI services. API keys can also be pasted in the AI chooser. Add any OpenAI-compatible service (OpenRouter, LM Studio, DeepSeek…).</div>
       <details class="fold"><summary>Show provider settings (${config.providers.length})</summary><div id="provs">${config.providers.map(provHtml).join("")}</div>
-      <div class="actions" style="justify-content:flex-start"><button id="mAdd">+ Add provider</button></div></details>
+      <div class="actions left"><button id="mAdd">+ Add provider</button></div></details>
     </div>
 
     <div class="stpane hidden" data-p="Story">
-      ${story ? `<h3>Content</h3><label class="chk top"><input type="checkbox" id="sNsfw" ${story.nsfw ? "checked" : ""}><span><b>Adult (NSFW) content</b><span class="hint">Allows explicit content between adult characters in the narration. Off by default and set per story. It also lets scene pictures and portraits show adult content between adults (covers and backdrops stay safe for work). Online picture services (Gemini, OpenAI, Grok) usually refuse explicit images; a local model in ComfyUI is what allows them. Your AI provider's own rules still apply.</span></span></label>` : ""}
-      <h3>Writing</h3>${story ? '<div class="hint">These three apply to all your stories, not just this one.</div>' : ""}
+      <h3>Writing</h3><div class="hint">Used by every story that does not set its own under 📝 Story → ⚙ Story settings.</div>
       <div class="grid2">${field("Creativity (temperature)", `<input id="sTemp" type="number" step="0.05" min="0" max="2" value="${config.temperature}">`, "How adventurous the word choice is. Lower (0.5) = predictable and focused, higher (1.1) = more varied and surprising. Matters for local models; Claude's newer models and ChatGPT's reasoning models ignore it.")}
-        ${field("Longest reply", `<input id="sMax" type="number" step="128" min="256" value="${config.max_tokens}">`, "tokens (about ¾ of a word each). Replies stop here.")}
-        ${field("Context size (local models)", `<input id="sCtx" type="number" step="1024" min="2048" value="${config.num_ctx}">`, "How much text a local model reads at once. Bigger remembers more but needs more video memory; 8192 is safe on 12 GB.")}</div>
-      <h3>Side panel</h3>
-      ${story ? `<div class="field"><label>What the side panel shows in “${esc(story.title)}”</label><select id="sbMode"><option value="prompt">Leave it to the prompt author</option><option value="player">I choose the fields</option><option value="ai">Let the AI decide</option></select><div class="hint" id="sbHint"></div></div>
-        <label class="chk" title="For imports whose numbers came out wrong, or any value you want to correct"><input type="checkbox" id="sbEditable"> Let me edit the side panel's values by hand</label>
-        <div class="hint">Adds a ✎ button to the side panel. Changes are saved straight away (not with the Save button). The AI still updates the values after each reply.</div>
-        <div id="sbFields"></div><div id="sbCustom"></div><div id="sbAi"></div>
-        <div class="actions" style="justify-content:flex-start;margin-top:4px"><button id="sbBuild" title="Forget the panel's values and read them again from the whole story (corrects a panel that went wrong)">Re-read the story and rebuild</button><span class="hint" id="sbNote"></span></div>` : '<div class="hint">Open a story to set its side panel.</div>'}
-      <div class="field"><label>Default for new stories</label><select id="sbDefault"><option value="prompt">Leave it to the prompt author</option><option value="player">I choose the fields</option><option value="ai">Let the AI decide</option></select></div>
-      <h3>Key events</h3>
-      ${field("Key events log", '<select id="sEvents"><option value="every">Update after every reply</option><option value="off">Off (only what you write)</option></select>', "Writes each character's important moments (Cast → character → Key events) with one small background call per reply, using the recaps &amp; helpers AI above.")}
+        ${field("Longest reply", `<input id="sMax" type="number" step="128" min="256" value="${config.max_tokens}">`, "tokens (about ¾ of a word each). Replies stop here.")}<div></div></div>
+      <h3>New stories start with</h3>
+      <div class="grid2">${field("Side panel", '<select id="sbDefault"><option value="prompt">Leave it to the prompt author</option><option value="player">I choose the fields</option><option value="ai">Let the AI decide</option></select>', "What the side panel shows until you change it for that story.")}<div class="span2"><div id="artStyleBox"></div></div></div><div id="aiPickImg" class="hidden"></div>
+      <h3>Reuse across stories</h3>
+      <label class="chk top"><input type="checkbox" id="sAvLib" ${config.avatar_library ? "checked" : ""}><span><b>Avatar library</b><span class="hint">Create several player avatars (a sheet and a picture each) and reuse them in any story. Each story uses exactly one, as its own copy. Adds a library row to 🧰 → Avatar; the avatars themselves are under 📚 Library on the Home screen. Off by default.</span></span></label>
+      <div class="hint">Reusing a character's pictures from another story is a picture setting: 🖼 Art → Picture makers.</div>
     </div>
 
     <div class="stpane hidden" data-p="Memory">
       <h3>Spending limit</h3>
-      <div class="actions" style="justify-content:flex-start;margin:0 0 6px"><button id="sUsage">💲 Usage &amp; cost…</button></div>
+      <div class="actions left" style="margin:0 0 6px"><button id="sUsage">💲 Usage &amp; cost…</button></div>
       <div class="grid2">${field("Per day", `<input id="sBudD" type="number" min="0" step="0.5" value="${config.budget_daily || ""}" placeholder="no limit">`, "dollars")}
         ${field("Per month", `<input id="sBudM" type="number" min="0" step="1" value="${config.budget_monthly || ""}" placeholder="no limit">`, "dollars")}
         ${field("When a limit is reached", '<select id="sBudAct"><option value="warn">Just warn me</option><option value="stop">Ask before every paid call</option></select>', "Local models are free and never stopped.")}</div>
@@ -889,12 +896,13 @@ async function showSettings(tab = "AI", opts = {}) {
       <h3>Memory</h3>
       <div class="grid2">${field("Summarize when history exceeds", `<input id="sWhen" type="number" min="6" step="2" value="${config.summarize_when || 24}">`, "messages")}
         ${field("…keeping this many recent", `<input id="sRecent" type="number" min="2" step="2" value="${config.keep_recent || 10}">`, "messages, word for word")}<div></div></div>
-      <div class="hint">Older turns are folded into a short summary the narrator always reads. A longer window keeps more detail verbatim but costs more tokens per turn and causes fewer cache rewrites. Edit the summary any time under 🧠 Memory.</div>
+      <div class="hint">Older turns are folded into a short summary the narrator always reads. A longer window keeps more detail verbatim but costs more tokens per turn and causes fewer cache rewrites. Edit the summary any time under 📝 Story → Memory. One story can use its own numbers: 📝 Story → ⚙ Story settings.</div>
       <h3>Character memory</h3>
-      <label class="chk top"><input type="checkbox" id="sCharMem" ${config.char_memory !== false ? "checked" : ""}><span><b>Keep each character's key events on their card, and send them only when they are in the scene</b><span class="hint">The narrator is reminded of the key past events of the characters named in the latest exchange (a short note, about 400 to 600 tokens, added to the newest message), so the shared memory summary above can stay short (about 1,200 words) and cover plot, places, items and open threads. Long event logs are condensed automatically by the helper AI (older events folded into a short history; your own entries are never touched). Needs the <b>Key events log</b> on (📝 Story → ⚙ Writing &amp; panel → Key events). Saves the most with models that do not cache the prompt; with Claude's caching the saving is smaller, since the summary is cached.</span></span></label>
+      <div class="grid2">${field("Key events log", '<select id="sEvents"><option value="every">Update after every reply</option><option value="off">Off (only what you write)</option></select>', "Writes each character's important moments (Cast → character → Key events) with one small background call per reply, using the recaps &amp; helpers AI.")}<div></div><div></div></div>
+      <label class="chk top"><input type="checkbox" id="sCharMem" ${config.char_memory !== false ? "checked" : ""}><span><b>Keep each character's key events on their card, and send them only when they are in the scene</b><span class="hint">The narrator is reminded of the key past events of the characters named in the latest exchange (a short note, about 400 to 600 tokens, added to the newest message), so the shared memory summary above can stay short (about 1,200 words) and cover plot, places, items and open threads. Long event logs are condensed automatically by the helper AI (older events folded into a short history; your own entries are never touched). Needs the <b>Key events log</b> above. Saves the most with models that do not cache the prompt; with Claude's caching the saving is smaller, since the summary is cached.</span></span></label>
       <div class="grid2">${field("How much of each character's history the narrator sees", '<select id="sCharMemSize"><option value="small">Small (cheapest)</option><option value="medium">Medium</option><option value="large">Large (most detail)</option></select>', "Applies to the characters named in the latest exchange. A smaller note costs less per turn (it is not cached) but older events of that character are left out.")}<div></div><div></div></div>
       <h3>Turn digests</h3>
-      <label class="chk top"><input type="checkbox" id="sDigest" ${config.turn_digests !== false ? "checked" : ""}><span><b>Write a one-line digest of every exchange</b><span class="hint">The same small helper call that logs key events also writes one line about each exchange (where, who, what changed, promises, items) and a few key words. When the memory summary is updated it reads these lines instead of the full replies (much less to read), and they are the material for the matching below. Costs almost nothing (the helper call already runs). Stories played before this can get their digests under 🧠 Memory.</span></span></label>
+      <label class="chk top"><input type="checkbox" id="sDigest" ${config.turn_digests !== false ? "checked" : ""}><span><b>Write a one-line digest of every exchange</b><span class="hint">The same small helper call that logs key events also writes one line about each exchange (where, who, what changed, promises, items) and a few key words. When the memory summary is updated it reads these lines instead of the full replies (much less to read), and they are the material for the matching below. Costs almost nothing (the helper call already runs). Stories played before this can get their digests under 📝 Story → Memory.</span></span></label>
       <label class="chk top"><input type="checkbox" id="sPull" ${config.memory_pull !== false ? "checked" : ""}><span><b>Bring back older events that match the scene</b><span class="hint">Each turn the app looks (in code, no AI call) for older digests that share names, places or items with your newest move and the last reply, and adds up to 5 of them as a short note (about 300 tokens) to the newest message. That lets the shared memory summary stay about a third smaller: what it squeezes comes back exactly when the scene touches it. Needs digests on.</span></span></label>
       <h3>Claude prompt caching</h3>
       <label class="chk top"><input type="checkbox" id="sCache" ${config.prompt_cache !== false ? "checked" : ""}><span><b>Cache the story prompt</b><span class="hint">Cached prompt text costs about 10% of normal. Strongly recommended for Claude; other providers cache automatically.</span></span></label>
@@ -911,10 +919,17 @@ async function showSettings(tab = "AI", opts = {}) {
     <div class="stpane hidden" data-p="Local">
       <h3>What is running now</h3>
       <div class="aiBox" id="rtStatus"><span class="hint">Checking…</span></div>
-      <div class="actions" style="justify-content:flex-start;margin-top:6px"><button id="rtRefresh">↻ Refresh</button><button id="rtFree" title="Unloads local text models and stops (or frees) ComfyUI right now">Free memory now</button></div>
-      <h3>Text models (Ollama)</h3>
+      <div class="actions left"><button id="rtRefresh">↻ Refresh</button><button id="rtFree" title="Unloads local text models and stops (or frees) ComfyUI right now">Free memory now</button></div>
+      <h3>Local-model mode</h3>
       <label class="chk top"><input type="checkbox" id="sLocal" ${config.local_mode ? "checked" : ""}><span><b>Local-model mode (steadier writing)</b><span class="hint">One switch for the app's own writing helpers, which cost no AI calls. With any model, online or local: removes the unfinished last sentence of a reply cut off by the length limit, closes unclosed italics, bold and picture tags, and tells the narrator which phrases it keeps repeating and when replies drift from the story's usual length. With Ollama models only (an online model gains nothing from them): keeps the prompt inside the model's window (dropping the oldest history if needed, and folding history into the summary sooner), forces clean JSON from the helper jobs, uses steadier sampling, runs helper jobs one at a time after the reply is written, fills the right-now card and scene-picture prompts without the AI (mood read from the words around a name when there is no portrait tag), and logs key events once every third reply. Turn it off to go back to normal.</span></span></label>
+      <h3>Context size</h3>
+      <div class="hint">How much text a local model reads at once. Bigger remembers more but needs more video memory.</div>
+      <div class="grid2">${field("Size", `<select id="sCtxAuto"><option value="auto" ${config.ctx_auto !== false ? "selected" : ""}>Automatic (recommended)</option><option value="fixed" ${config.ctx_auto === false ? "selected" : ""}>Always this many tokens</option></select>`, "Automatic times each model once on this computer and uses the biggest size that stays fast.")}
+        ${field("Tokens", `<input id="sCtx" type="number" step="1024" min="2048" value="${config.num_ctx}">`, `<span id="sCtxNote"></span>`)}<div></div></div>
+      <div id="sCtxModels" class="hint"></div>
+      <h3>Layered prompt</h3>
       <div class="grid2">${field("Prompt for local models", `<select id="sLayout"><option value="layered" ${(config.local_layout || "layered") !== "classic" ? "selected" : ""}>Layered (recommended for small windows)</option><option value="classic" ${config.local_layout === "classic" ? "selected" : ""}>Classic (the same as online models)</option></select>`, "With Local-model mode on (or 💻 Local only in a story), an Ollama narrator gets a compact layered prompt: the story prompt and rules, the knowledge base, a short version of your character, the recent turns, then your move with the story's recent events, relationships, goal, three long-term memories, your notes and the knowledge base again at the end, where small models pay most attention.")}${field("Long-term memories", `<select id="sMemPick"><option value="ai" ${(config.memory_pick || "ai") === "ai" ? "selected" : ""}>Picked by the helper AI</option><option value="words" ${config.memory_pick === "words" ? "selected" : ""}>Matched by words (no AI call)</option></select>`, "Layered prompt: which three older events the narrator is reminded of each move. The narrator's model reads a shortlist and picks (one short question before each reply, reusing what it has already read); matching words is instant.")}<div></div></div>
+      <h3>Loading and unloading</h3>
       <label class="chk top"><input type="checkbox" id="sRtText" ${config.rt_text ? "checked" : ""}><span><b>Manage local text models automatically</b><span class="hint">When you open a story (or change its AI), its local model is loaded and ready, and local models no story is using are unloaded to free video memory. Turn off to leave Ollama alone.</span></span></label>
       <div class="grid2">${field("Unload an idle model after", `<input id="sKeep" value="${esc(config.keep_alive || "30m")}">`, "e.g. 10m, 30m, 2h. Ollama frees the model itself after this much time without a turn; it reloads automatically at your next turn.")}<div></div><div></div></div>
     </div>
@@ -926,24 +941,10 @@ async function showSettings(tab = "AI", opts = {}) {
       <label class="chk top"><input type="checkbox" id="sLanRestart" ${config.lan_restart ? "checked" : ""} ${isThisComputer() ? "" : "disabled"}><span><b>Let phones and tablets restart the app</b><span class="hint">Off by default. When on, a phone or tablet that is already connected (it has entered the PIN) gets a Restart button on its Home screen, for when the app is stuck and you are away from the computer. It can only restart the app, never close it, and it cannot change this setting: ${isThisComputer() ? "only this computer can." : "turn it on at the computer."} Phone and tablet access must be on and the app restarted once before phones can connect.</span></span></label>
     </div>
     <div class="stpane hidden" data-p="Backup">
-      ${story ? `<h3>This story</h3><div class="hint">Save “${esc(story.title)}” as text, an illustrated page, a story package or a backup.</div>
-      <div class="actions" style="justify-content:flex-start"><button id="sExport">📤 Export “${esc(story.title)}”…</button></div>` : ""}
-      <h3>Storage</h3>
-      <div class="hint">Disk use, clean-up, and stories you deleted (restore them).</div>
-      <div class="actions" style="justify-content:flex-start"><button id="sStorage">🗂 Storage &amp; deleted stories…</button></div>
-      <h3>Something went wrong?</h3>
-      <div class="hint">Make a bug report file (how far your game got, the problems the app can find, recent errors) with personal data removed, to attach to a problem report.</div>
-      <div class="actions" style="justify-content:flex-start"><button id="sBugReport">🐞 Report a bug…</button></div>
-      <h3>Updates</h3>
-      <label class="chk top"><input type="checkbox" id="sUpd" ${config.update_check ? "checked" : ""}><span><b>Check for updates when the app starts</b><span class="hint">Off by default. When on, the app asks GitHub once at start-up whether a newer version has been released. Nothing about you or your stories is sent, and nothing is downloaded or installed automatically.</span></span></label>
-      <div class="actions" style="justify-content:flex-start"><button id="sUpdNow">Check for updates now</button><span class="hint" id="sUpdMsg"></span></div>
-      <h3>Reuse across stories</h3>
-      <div class="hint">Both are off by default and work independently.</div>
-      <label class="chk top"><input type="checkbox" id="sAvLib" ${config.avatar_library ? "checked" : ""}><span><b>Avatar library</b><span class="hint">Create several player avatars (a sheet and a picture each) and reuse them in any story. Each story uses exactly one, as its own copy. Adds a 🧑 Avatars button on the Home screen and a library row in Player → Avatar.</span></span></label>
       <h3>Back up everything</h3>
-      <div class="hint">All your stories, character pictures, scene pictures, videos, avatars, character and species libraries, usage log and settings. <b>Download a backup</b> makes one complete .zip. Backups <b>saved to the backup folder</b> store each file once: after the first, only new or changed files take new space, and every backup can still restore everything. Your per-story backups (📝 Story → 🧠 Memory → Backups) protect against bad edits; this protects against a lost or broken disk, so keep a copy on another drive.</div>
+      <div class="hint">All your stories, character pictures, scene pictures, videos, avatars, character and species libraries, usage log and settings. <b>Download a backup</b> makes one complete .zip. Backups <b>saved to the backup folder</b> store each file once: after the first, only new or changed files take new space, and every backup can still restore everything. Backups of one story (📝 Story → Memory → Backups) protect against bad edits; this protects against a lost or broken disk, so keep a copy on another drive.</div>
       <label class="chk top"><input type="checkbox" id="bkKeys"><span><b>Include API keys</b><span class="hint">Off by default. If you include them, keep the file private.</span></span></label>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button class="primary" id="bkDownload">Download a backup</button><button id="bkNow">Save one to the backup folder</button><span class="hint" id="bkNote"></span></div>
+      <div class="actions left"><button class="primary" id="bkDownload">Download a backup</button><button id="bkNow">Save one to the backup folder</button><span class="hint" id="bkNote"></span></div>
       <h3>Automatic backups</h3>
       <div class="grid2">${field("Back up every", `<input id="bkDays" type="number" min="0" step="1" value="${config.backup_auto_days || 0}">`, "days. 0 = off. Checked while the app is running.")}
         ${field("Keep the newest", `<input id="bkKeep" type="number" min="1" step="1" value="${config.backup_keep || 5}">`, "backups")}<div></div></div>
@@ -952,43 +953,43 @@ async function showSettings(tab = "AI", opts = {}) {
       <div id="bkList" class="hint">Looking…</div>
       <h3>Restore</h3>
       <div class="hint">Use <b>Restore</b> beside a backup in the list above, or choose a backup .zip here. It puts that backup's files back. A safety copy of your current data is saved first, files with the same names are replaced, nothing else is deleted, and your saved API keys are kept.</div>
-      <div class="actions" style="justify-content:flex-start"><label class="btnlike">Restore from a backup file…<input type="file" id="bkFile" accept=".zip,application/zip" hidden></label><span class="hint" id="bkRestoreNote"></span></div>
+      <div class="actions left"><label class="btnlike">Restore from a backup file…<input type="file" id="bkFile" accept=".zip,application/zip" hidden></label><span class="hint" id="bkRestoreNote"></span></div>
+      <h3>Storage</h3>
+      <div class="hint">Disk use, clean-up, and stories you deleted (restore them).</div>
+      <div class="actions left"><button id="sStorage">🗂 Storage &amp; deleted stories…</button></div>
+      <h3>Something went wrong?</h3>
+      <div class="hint">Make a bug report file (how far your game got, the problems the app can find, recent errors) with personal data removed, to attach to a problem report.</div>
+      <div class="actions left"><button id="sBugReport">🐞 Report a bug…</button></div>
+      <h3>Updates</h3>
+      <label class="chk top"><input type="checkbox" id="sUpd" ${config.update_check ? "checked" : ""}><span><b>Check for updates when the app starts</b><span class="hint">Off by default. When on, the app asks GitHub once at start-up whether a newer version has been released. Nothing about you or your stories is sent, and nothing is downloaded or installed automatically.</span></span></label>
+      <div class="actions left"><button id="sUpdNow">Check for updates now</button><span class="hint" id="sUpdMsg"></span></div>
     </div>
 
     <div class="actions sticky"><button id="mClose">Cancel</button><button class="primary" id="mSave">Save</button></div>`);
   $("modalCard").classList.add("tall");   // same window size on every tab
   const showTab = (t) => { document.querySelectorAll(".stt").forEach((b) => b.classList.toggle("on", b.dataset.t === t)); document.querySelectorAll(".stpane").forEach((p) => p.classList.toggle("hidden", p.dataset.p !== t)); };
   document.querySelectorAll(".stt").forEach((b) => b.onclick = () => showTab(b.dataset.t));
-  if (opts.only) { tab = "Story"; document.querySelector(".stt").parentElement.classList.add("hidden"); }          // 📝 Story → Options: only the story & narration settings
-  else if (story) { const st = document.querySelector('.stt[data-t="Story"]'); if (st) st.classList.add("hidden"); if (tab === "Story") tab = "AI"; }   // in a story they live under 📝 Story; with no story open (Home) they stay here for new stories
   showTab(tab);
   document.querySelectorAll(".prov").forEach((el, i) => el.querySelector('[data-f="type"]').value = config.providers[i].type);
   $("sTtl").value = config.cache_ttl || "5m";
   document.querySelectorAll(".stpane").forEach((p) => collapsify(p));   // each section can be minimised; the first of each tab starts open
   $("sUsage").onclick = () => showUsage();
-  if ($("sExport")) $("sExport").onclick = () => showExport();
+  $("sFind").onclick = () => showFindSetting();
   $("sStorage").onclick = () => showStorage();
   $("sbDefault").value = config.sidebar_default_mode || "prompt";
-  if (story) {
-    const SBH = { prompt: "Shows whatever the story prompt's own status panel or state block provides, and nothing extra.", player: "Shows only the fields you tick. Read from the story's status panel when it writes one; otherwise the AI reads each reply (one small background call).", ai: "The AI reads your story prompt, decides what is worth tracking, and updates it after each reply (one small background call)." };
-    const sb = story.sidebar || { mode: "prompt", fields: [] }, groups = [["scene", "Scene"], ["me", "You"], ["chars", "Characters"]];
-    $("sbMode").value = sb.mode;
-    $("sbEditable").checked = !!sb.editable;
-    $("sbEditable").onchange = async (e) => { try { const r = await api(`/stories/${story.id}/sidebar/editable`, { method: "PUT", body: { on: e.target.checked } }); story.sidebar = r.sidebar; renderSidebar(); } catch (err) { e.target.checked = !e.target.checked; alert(err.message); } };
-    const draw = () => {
-      const m = $("sbMode").value; $("sbHint").textContent = SBH[m];
-      const own = m === "player" || (m === "prompt" && sbTrk && sbTrk.get().length);   // a story that has its own trackers keeps showing them in "prompt" mode
-      if (m === "prompt" && own) $("sbHint").textContent += " This story has its own trackers, so they still show and the AI keeps them updated.";
-      $("sbFields").classList.toggle("hidden", !own); $("sbCustom").classList.toggle("hidden", !own); $("sbAi").classList.toggle("hidden", m !== "ai");
-    };
-    $("sbFields").innerHTML = groups.map(([g, t]) => `<div class="sbgroup"><b>${t}</b>${TRACKER_FIELDS.filter((f) => f.id.startsWith(g + ".")).map((f) => `<label class="chk"><input type="checkbox" data-f="${f.id}" ${(sb.fields || []).includes(f.id) ? "checked" : ""}> ${esc(f.label)}</label>`).join("")}</div>`).join("");
-    const aiList = () => `${(sb.schema || []).length ? '<div class="hint">The AI decided to track:</div><ul class="sbl">' + sb.schema.map((f) => `<li><b>${esc(f.label)}</b> <small>${esc(f.id)} · ${esc(f.kind)}${f.options ? " · " + esc(f.options.join("/")) : ""}${f.kind === "slider" ? ` · ${f.min}–${f.max}` : ""}</small></li>`).join("") + "</ul>" : '<div class="hint">The AI will decide when you save.</div>'}<div class="actions" style="justify-content:flex-start"><button id="sbRedo">Let the AI decide again</button></div>`;
-    $("sbAi").innerHTML = aiList();
-    if ($("sbRedo")) $("sbRedo").onclick = async (e) => { e.target.disabled = true; $("sbNote").textContent = "Reading your story prompt…"; try { story = await api(`/stories/${story.id}/sidebar/schema`, { method: "POST" }); sb.schema = story.sidebar.schema; $("sbMode").value = "ai"; $("sbAi").innerHTML = aiList(); $("sbRedo").onclick = null; $("sbNote").textContent = "Decided."; renderSidebar(); } catch (err) { $("sbNote").textContent = err.message; } e.target.disabled = false; };
-    sbTrk = trackerEditor($("sbCustom"), sb.custom || [], () => ({ storyId: story.id }));
-    $("sbMode").onchange = draw; draw();
-    $("sbBuild").onclick = async (e) => { e.target.disabled = true; $("sbNote").textContent = "Building…"; try { story = await api(`/stories/${story.id}/sidebar/build?fresh=true`, { method: "POST" }); renderSidebar(); $("sbNote").textContent = "Done."; } catch (err) { $("sbNote").textContent = err.message; } e.target.disabled = false; };
-  }
+  const ctxMode = () => { const auto = $("sCtxAuto").value === "auto"; $("sCtxNote").textContent = auto ? "Only used for a model that has not been measured yet." : "8192 is safe on 12 GB of video memory."; $("sCtxModels").classList.toggle("hidden", !auto); };
+  $("sCtxAuto").onchange = ctxMode; ctxMode();
+  const ctxModels = async () => {      // each installed model with the size measured for it
+    let facts = {}, names = models.filter((m) => (config.providers.find((p) => p.id === m.provider) || {}).type === "ollama").map((m) => m.model);
+    try { facts = (await api("/local-models")).models || {}; } catch (e) { /* nothing measured */ }
+    const box = $("sCtxModels"); if (!box) return;
+    box.innerHTML = names.length ? names.map((n) => `<div class="optrow"><span class="grow">${esc(n)} <small class="muted">· ${(facts[n] || {}).window ? `${facts[n].window.toLocaleString()} tokens (about ${Math.round(facts[n].tps || 0)} tokens a second)` : "measured on your first move with it"}</small></span><button type="button" class="mini" data-measure="${esc(n)}">${(facts[n] || {}).window ? "Measure again" : "Measure now"}</button></div>`).join("") : "No local text model found.";
+    box.querySelectorAll("[data-measure]").forEach((b) => b.onclick = async () => {
+      b.disabled = true; b.textContent = "Measuring, under a minute…";
+      try { await api("/local-models/measure", { method: "POST", body: { model: b.dataset.measure } }); ctxModels(); } catch (err) { b.disabled = false; b.textContent = "Try again"; b.title = err.message; alert(err.message); }
+    });
+  };
+  ctxModels();
   const themeDraft = bindAppearance(config);
   const lanFill = async () => {
     const box = $("lanBox"); if (!box) return;
@@ -1071,13 +1072,11 @@ async function showSettings(tab = "AI", opts = {}) {
     catch (err) { alert(err.message); }
     await rtRefresh(); e.target.disabled = false;
   };
-  let styleBox = null;
   const picker = mountAIChooser($("aiPick"), { initial: currentChoices(), roles: ["story", "recaps", "small", "replies"] });
-  if (!story) {      // the default art style for new stories (inside a story the style is chosen in 🖼 Art → Style & options)
-    const imgPicker = mountAIChooser($("aiPickImg"), { initial: currentChoices(), roles: ["images"] });   // hidden: only tells the art-style list which picture maker is chosen
-    styleBox = mountArtStyle($("artStyleBox"), imgPicker, config.default_art_direction || "");
-    imgPicker.ready.then(() => styleBox.render());
-  } else $("artStyleBox").classList.add("hidden");
+  // the art style new stories start with (one story's style is chosen in 🖼 Art → Style & options)
+  const imgPicker = mountAIChooser($("aiPickImg"), { initial: currentChoices(), roles: ["images"] });   // hidden: only tells the art-style list which picture maker is chosen
+  const styleBox = mountArtStyle($("artStyleBox"), imgPicker, config.default_art_direction || "", true);
+  imgPicker.ready.then(() => styleBox.render());
   $("sThink").value = config.claude_thinking ? "on" : "off";
   $("sEffort").value = config.claude_effort || "low";
   $("sEvents").value = config.events_mode || "every";
@@ -1099,14 +1098,13 @@ async function showSettings(tab = "AI", opts = {}) {
   $("mClose").onclick = closeModal;
   $("mSave").onclick = async () => {
     collect();
-    config.temperature = +$("sTemp").value; config.max_tokens = +$("sMax").value; config.num_ctx = +$("sCtx").value;
+    config.temperature = +$("sTemp").value; config.max_tokens = +$("sMax").value; config.num_ctx = +$("sCtx").value || 8192; config.ctx_auto = $("sCtxAuto").value === "auto";
     config.char_memory = $("sCharMem").checked; config.turn_digests = $("sDigest").checked; config.memory_pull = $("sPull").checked; config.char_memory_size = $("sCharMemSize").value; config.prompt_cache = $("sCache").checked; config.cache_ttl = $("sTtl").value; config.keep_alive = $("sKeep").value.trim() || "30m"; config.claude_thinking = $("sThink").value === "on"; config.claude_effort = $("sEffort").value; config.events_mode = $("sEvents").value; config.thinking_headroom = +$("sHead").value || 0;
     Object.assign(config, themeDraft);
     config.budget_daily = +$("sBudD").value || 0; config.budget_monthly = +$("sBudM").value || 0; config.budget_action = $("sBudAct").value;
     config.backup_auto_days = +$("bkDays").value || 0; config.backup_keep = +$("bkKeep").value || 5; config.backup_dir = $("bkDir").value.trim();
     config.sidebar_default_mode = $("sbDefault").value;
-    const styleDir = styleBox ? styleBox.get() : null, styleChanged = !!styleBox && styleDir !== (config.default_art_direction || "");
-    if (styleBox && (styleChanged || styleDir)) config.default_art_direction = styleDir;   // new stories start with it
+    config.default_art_direction = styleBox.get();   // new stories start with it
     config.local_mode = $("sLocal").checked; config.rt_text = $("sRtText").checked; config.local_layout = $("sLayout").value; config.memory_pick = $("sMemPick").value;
     config.avatar_library = $("sAvLib").checked;
     config.lan_access = $("sLan").checked; if (isThisComputer()) config.lan_restart = $("sLanRestart").checked; config.update_check = $("sUpd").checked;
@@ -1118,15 +1116,6 @@ async function showSettings(tab = "AI", opts = {}) {
     config = await api("/config", { method: "PUT", body: config });
     await api("/default-models", { method: "PUT", body: { ...(config.default_models || {}), ...chosen } });
     if (story) story.models = await api(`/stories/${story.id}/models`, { method: "PUT", body: chosen });
-    if (story && $("sbMode")) {
-      const mode = $("sbMode").value, fields = [...document.querySelectorAll("#sbFields input:checked")].map((i) => i.dataset.f), old = story.sidebar || {};
-      const custom = sbTrk ? sbTrk.get() : (old.custom || []), strip = (l) => JSON.stringify((l || []).map((f) => [f.label, f.scope || f.id.split(".")[0], f.kind, f.min ?? null, f.max ?? null, String(Array.isArray(f.options) ? f.options.join(",") : f.options || ""), f.unit || "", f.note || "", String(Array.isArray(f.levels) ? f.levels.join(",") : f.levels || "").replace(/\s+/g, ""), String(f.max_level ?? ""), String(((l || []).find((h) => h.id && h.id === f.counts) || {}).label || f.counts || "").toLowerCase(), (Array.isArray(f.spend_on) ? f.spend_on.map((x) => ((l || []).find((h) => h.id === x) || {}).label || x).join(",") : String(f.spend_on || "")).toLowerCase().replace(/\s+/g, ""), String(f.spend_cap ?? "")]));
-      if (mode !== old.mode || JSON.stringify(fields) !== JSON.stringify(old.fields || []) || strip(custom) !== strip(old.custom)) story = await api(`/stories/${story.id}/sidebar`, { method: "PUT", body: { mode, fields, custom } });
-    }
-    const pickedStyle = styleBox ? styleBox.id() : "";
-    if (story && pickedStyle) { story = await api(`/stories/${story.id}/art-styles/${encodeURIComponent(pickedStyle)}/apply`, { method: "POST" }); config = await api("/config"); }   // the style's whole look, not only its words
-    else if (story && styleChanged) story = await api(`/stories/${story.id}/art`, { method: "PUT", body: { ...story.art, direction: styleDir, setting: (story.art || {}).setting ?? null } });
-    if (story && $("sNsfw")) { const on = $("sNsfw").checked; if (on !== !!story.nsfw) story = await api(`/stories/${story.id}/nsfw?on=${on}`, { method: "PUT" }); }
     closeModal(); await loadModels(); renderAll(); runtimeSelect(); refreshBudget();
     if (!$("home").classList.contains("hidden")) showHome();
   };
@@ -1198,7 +1187,7 @@ async function startupAsks(id) {   // what a story asks when it is opened, in th
   setTimeout(() => { if (same()) maybeAskDice(); }, 800);
 }
 function runtimeSelect() {   // local-model auto-management (Settings → Local models): load what this story needs, release the rest
-  if (story && config && (config.rt_text || config.rt_comfy)) api("/runtime/select", { method: "POST", body: { story_id: story.id } }).catch(() => {});
+  if (story && config && (config.rt_text || config.rt_comfy || config.local_mode || story.local_only)) api("/runtime/select", { method: "POST", body: { story_id: story.id } }).catch(() => {});
 }
 function autosize() { const t = $("input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 160) + "px"; }
 
@@ -1235,17 +1224,22 @@ async function retryTurn(model, note) {   // steps back, keeping the discarded r
   story = await api(`/stories/${story.id}/retry`, { method: "POST", body: keep }); renderAll();
   send(text.text, model, false, note, !!note || had, text.cmds || [], text.cmd_opts || {}, text.roll || null, text.frame || "");
 }
-$("btnRetry").onclick = () => {
+function showRetry(cur) {      // cur: "provider|model" to preselect (under a reply), else the story's own narrator
   if (busy || !story || !story.turns.length) return;
-  modal(`<h2>Regenerate this reply</h2><p class="hint">Your move is sent again and the current reply is discarded (it is kept as an earlier attempt you can swap back to). Optionally say what should change; it is sent along with the request and is not saved in the story. If you describe a change, or the reply had a picture, the scene is drawn again from the new reply.</p>
-    <textarea id="rgNote" rows="3" placeholder="e.g. Shorter, more tension, keep the guard calmer… (leave empty to just try again)" autofocus></textarea>
-    <label class="hint" style="display:block;margin-top:6px">Model for this try <select id="rgModel"><option value="">The story's narrator${story.models && story.models.story ? " (" + esc(story.models.story.model) + ")" : ""}</option>${modelChoices(story.models && story.models.story).html}</select></label>
-    <div class="hint">Use another model when this one refused or would not write the scene. Only this reply is written by it; the story keeps its narrator.</div>${KEEP_HTML}
-    <div class="actions"><button id="mClose">Cancel</button><button class="primary" id="rgGo">Regenerate</button></div>`);
+  const last = [...story.turns].reverse().find((x) => x.role === "assistant") || {};
+  modal(`<h2>🔄 Retry this reply</h2><p class="hint">Your move is sent again. The current reply${last.model ? ` (by ${esc(last.model)})` : ""} is kept as an earlier attempt you can swap back to. If you describe a change, or the reply had a picture, the scene is drawn again from the new reply.</p>
+    <label for="rgNote">What should change? <small class="muted">(optional; sent with this try only)</small></label>
+    <textarea class="short" id="rgNote" rows="3" placeholder="e.g. Shorter, more tension, keep the guard calmer…"></textarea>
+    <label for="rgModel">Model for this try</label>
+    <select id="rgModel"><option value="">The story's narrator${story.models && story.models.story ? " (" + esc(story.models.story.model) + ")" : ""}</option>${modelChoices(story.models && story.models.story).html}</select>
+    <div class="hint">Use another model when this one refused or would not write the scene. The story keeps its narrator.</div>${KEEP_HTML}
+    <div class="actions"><button id="mClose">Cancel</button><button class="primary" id="rgGo">Retry</button></div>`);
+  if (cur) { $("rgModel").value = cur; if ($("rgModel").selectedIndex < 0) $("rgModel").value = ""; }
   $("mClose").onclick = closeModal;
-  restoreKeepTicks();
+  restoreKeepTicks(); $("rgNote").focus();
   $("rgGo").onclick = () => retryTurn($("rgModel").value || undefined, $("rgNote").value.trim());
-};
+}
+$("btnRetry").onclick = () => showRetry();
 $("btnHome").onclick = showHome;
 bindTools();
 // side panel on a phone: a small tab on the right edge (or a swipe from the edge) slides it over the story; tap the tab, the story or swipe back to close

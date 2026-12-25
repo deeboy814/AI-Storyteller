@@ -15,7 +15,7 @@ async function showLore(back) {
   };
   const keysOf = (it) => (Array.isArray(it.keys) ? it.keys : String(it.keys || "").split(/[,;\n]/)).map((k) => k.trim()).filter(Boolean);
   const viewCard = (it, i) => `<div class="loreitem lorecard${it.on === false ? " off" : ""}" data-i="${i}">
-      <div class="lrow"><b class="lrtitle">${esc(it.title || "(untitled)")}</b>${it.always ? '<span class="lrbadge">always sent</span>' : ""}${it.on === false ? '<span class="lrbadge off">off</span>' : ""}<span class="lrbadge pri" title="Importance when several entries compete for room">importance ${it.priority ?? 5}</span><span style="flex:1"></span><button class="lrEdit" title="Edit this entry">✎ Edit</button><button class="x lrDel" title="Delete this entry">🗑️</button></div>
+      <div class="lrow"><b class="lrtitle">${esc(it.title || "(untitled)")}</b>${it.always ? '<span class="lrbadge">always sent</span>' : ""}${it.on === false ? '<span class="lrbadge off">off</span>' : ""}<span class="lrbadge pri" title="Importance when several entries compete for room">importance ${it.priority ?? 5}</span><span class="grow"></span><button class="lrEdit" title="Edit this entry">✎ Edit</button><button class="x lrDel" title="Delete this entry">🗑️</button></div>
       ${it.always ? "" : `<div class="lrkeys">${keysOf(it).map((k) => `<span class="lrkey">${esc(k)}</span>`).join("") || '<span class="hint">no trigger words</span>'}</div>`}
       <div class="lrtext">${esc(it.text || "")}</div></div>`;
   const editCard = (it, i) => `<div class="loreitem editing${it.on === false ? " off" : ""}" data-i="${i}">
@@ -28,11 +28,11 @@ async function showLore(back) {
     modal(`<h2>📚 Lore</h2>
       <p class="hint">Facts about your world: a place, a faction, a rule, a character's history. An entry is sent to the narrator, <b>hidden</b>, only when one of its <b>trigger words</b> appears in your move or the last couple of turns (or always, if you tick <i>Always send</i>), so the narrator stays consistent without you retyping it and without filling the prompt. Nothing is added to the story text. They are saved with the story and included when you export a story package.</p>
       <label class="chk"><input type="checkbox" id="lrOn" ${on ? "checked" : ""}> Use lore entries</label>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="lrAdd">＋ Add an entry</button><input id="lrTest" placeholder="Test a sentence: which entries would it trigger?" style="flex:1;min-width:200px"><button id="lrPrev">Test</button></div>
+      <div class="actions left"><button id="lrAdd">＋ Add an entry</button><input id="lrTest" placeholder="Test a sentence: which entries would it trigger?" style="flex:1;min-width:200px"><button id="lrPrev">Test</button></div>
       <div class="hint" id="lrOut"></div>
       <input id="lrFind" placeholder="Search entries (title, trigger words or text)" value="${esc(filter)}" style="width:100%;margin-top:6px">
       <div id="lrList">${items.map((it, i) => ((it.title || "") + " " + (Array.isArray(it.keys) ? it.keys.join(" ") : it.keys || "") + " " + (it.text || "")).toLowerCase().includes(filter.toLowerCase()) || editing.has(i) ? (editing.has(i) ? editCard(it, i) : viewCard(it, i)) : "").join("") || '<p class="hint">No entries yet. Press ＋ to add one.</p>'}</div>
-      <div class="actions"><button id="lrClose">Close</button><span style="flex:1"></span><button class="primary" id="lrSave">Save</button></div><div class="hint" id="lrMsg"></div>`);
+      <div class="actions"><button id="lrClose">Close</button><span class="grow"></span><button class="primary" id="lrSave">Save</button></div><div class="hint" id="lrMsg"></div>`);
     $("lrOn").onchange = () => { on = $("lrOn").checked; };
     $("lrFind").oninput = () => { sync(); filter = $("lrFind").value; const pos = $("lrFind").selectionStart; draw(); const f = $("lrFind"); f.focus(); f.setSelectionRange(pos, pos); };
     document.querySelectorAll(".lrEdit").forEach((b) => b.onclick = () => { sync(); editing.add(+b.closest(".loreitem").dataset.i); draw(); });

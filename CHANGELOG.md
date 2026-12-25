@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.11.0
+**One look, settings where you expect them, and local play closer to an online narrator**
+
+### Settings and look
+
+- **⚙ Story settings.** Everything about how one story plays is in one window (📝 Story → ⚙ Story settings): adult content, replies, writing limits, look, side panel, world clock and dice, character sheets, checks, memory and command buttons. It replaces *Writing & panel* and the story editor's *Options*.
+- **New settings per story:** creativity, longest reply, Claude's thinking and effort, colours, text size, font, two-tone text, backdrop, when to summarize, the key events log and the character history size. Each can stay on *Same as the app*.
+- **New narration choices:** point of view, tense, language, challenge, who moves the plot, violence, and a box for things to leave out.
+  The point of view, tense and language you pick replace the ones in the story prompt.
+- **🔎 Find a setting** (⚙ Settings and the 🧰 panel) searches the settings by name and opens the right window at the right place.
+- **Text size and font** for the story text (⚙ Settings → Appearance).
+- **No more doubles.** Context size is set in one place (⚙ Settings → Local models) with each model's measured size. Both Retry windows are one. Exporting a story, character sheets and the key events log each have one place. **Voices**, **Export**, **Find a setting** and **Usage** are in the 🧰 panel.
+- **⚙ Settings** shows the same tabs everywhere: *Story defaults* (was *Story & narration*) and *Backup & updates* (was *Libraries & backup*). Changing creativity or reply length for one story no longer changes it for all of them.
+- **One look:** the same tabs, headings, folded sections, buttons, notes and warning colours in every window, scrollbars and tick boxes in the theme's colours, readable buttons and links on light themes, and a visible outline for keyboard users.
+
+### Local-only play
+
+- **Automatic context size.** Each local model is timed once on this computer and gets the biggest window it still writes fast in (⚙ Settings → Local models). A very long story gets a bigger one instead of being refused.
+- **Full speed on a card that is just big enough.** A model that Ollama leaves partly on the processor (an open browser is enough) is put on the graphics card whole when it fits.
+- **Pictures and text take turns** on cards under 24 GB, so neither fails for lack of video memory. ComfyUI starts with the first picture and may be closed again when the story model needs its memory.
+- **Repeats.** A reply that copies an earlier one is stopped and rewritten, reused sentences are removed, and replies no longer grow longer and longer.
+- **Side panel, items and money** follow every reply; a purchase the narrator forgot to book is added and paid for once. Missing digests are filled in.
+- **Long story prompts on the first move.** A local model that was not timed yet is timed before its first move, so a long prompt such as the example story is no longer refused.
+- **Repairs:** picture tags in the wrong brackets, bare status lines, copied headings. Clearer Ollama errors and one automatic retry.
+- Status lines are shown in a small box (online stories too).
+
 ## 1.10.0
 **A welcome guide, Local-only play with a layered prompt for small models, made-up characters, new video prompts, and a retry when the AI refuses**
 

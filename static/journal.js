@@ -8,7 +8,7 @@ function agoText(h) {
 }
 async function showJournal() {
   if (!story) return;
-  modal(`<h2>📖 Journal</h2><div id="jrBody"><p class="hint">Loading…</p></div><div class="actions"><span style="flex:1"></span><button id="mClose">Close</button></div>`);
+  modal(`<h2>📖 Journal</h2><div id="jrBody"><p class="hint">Loading…</p></div><div class="actions"><span class="grow"></span><button id="mClose">Close</button></div>`);
   $("mClose").onclick = closeModal;
   let j;
   try { j = await api(`/stories/${story.id}/journal`); } catch (e) { $("jrBody").innerHTML = `<p class="hint">${esc(e.message)}</p>`; return; }
@@ -24,7 +24,7 @@ async function showJournal() {
   $("jrBody").innerHTML = `
     <h3>Previously…</h3>
     <div id="jrRecap" class="jrrecap">${j.recap ? esc(j.recap) : `<span class="hint">A short reminder of where the story stands, written by the helper AI (one small request).</span>`}</div>
-    <div class="actions" style="justify-content:flex-start"><button id="jrMake">${j.recap ? "Write it again" : "Write a recap"}</button></div>
+    <div class="actions left"><button id="jrMake">${j.recap ? "Write it again" : "Write a recap"}</button></div>
     ${j.summary ? `<details><summary><b>The story so far</b> <span class="hint">(the story's memory)</span></summary><div class="jrsum">${esc(j.summary)}${j.events ? "\n\n" + esc(j.events) : ""}</div></details>` : ""}
     <h3>Timeline <span class="hint">${j.timeline.length} entries</span></h3>
     <select id="jrFilter"><option value="">Everything</option><option value="__q">Quests</option><option value="__b">Bookmarks</option>${who.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("")}</select>

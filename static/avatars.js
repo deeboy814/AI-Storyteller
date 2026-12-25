@@ -1,4 +1,4 @@
-// Avatar library (optional, Settings → Libraries): several player avatars you can reuse across stories; each story uses one.
+// Avatar library (optional, Settings → Story defaults): several player avatars you can reuse across stories; each story uses one.
 const AV_FIELDS = [["name", "Name"], ["gender", "Gender"], ["age", "Age"], ["appearance", "Appearance", 3], ["personality", "Personality", 3], ["background", "Background", 3], ["abilities", "Abilities / stats / starting inventory", 3]];
 
 async function showAvatarLibrary() { return showLibrary("Avatars"); }   // the avatar cards live in the Library window now
@@ -20,14 +20,14 @@ async function showAvatarEditor(id) {
   modal(`<h2>${a.id ? "Edit avatar" : "New avatar"}</h2>
     <div class="avrow"><div id="lvPreview">${a.image ? `<img class="avatar" src="${esc(a.image)}" alt="">` : '<div class="avatar noimg">No image</div>'}</div>
       <div><input type="file" id="lvFile" accept="image/png,image/jpeg,image/webp,image/gif" style="padding:4px">${a.image ? videoBar(a.image) : ""}
-        <div class="actions" style="justify-content:flex-start;margin-top:8px"><button id="lvGen">✨ Draw 4 options from the info below</button></div>
+        <div class="actions left"><button id="lvGen">✨ Draw 4 options from the info below</button></div>
         <div class="field"><label>Style it for the world of</label><select id="lvStory"><option value="">No particular story (plain)</option>${stories.map((s) => `<option value="${esc(s.id)}" ${story && story.id === s.id ? "selected" : ""}>${esc(s.title)}</option>`).join("")}</select></div>
         <div id="lvNote" class="hint">Uploads apply immediately. Generating uses that story's picture maker and setting, so the avatar fits its world; pick another story later to make a different version.</div></div></div>
     <div class="field"><label>🏷 Private tag <small class="muted">(optional)</small></label><input id="lv_tag" maxlength="40" value="${esc(a.tag || "")}" placeholder="e.g. Base, Fantasy version" list="lvTags"><datalist id="lvTags">${[...new Set(allTags)].map((t) => `<option value="${esc(t)}">`).join("")}</datalist>
       <div class="hint">Only for you: it shows next to this avatar when you choose one. It is never sent to the narrator, never in the story and never used for pictures. Handy for keeping versions of the same character apart.</div></div>
     <div class="grid2 avgrid3">${AV_FIELDS.slice(0, 3).map(([k, l]) => `<div><label>${l}</label><input id="lv_${k}" value="${esc(a.sheet[k] || "")}"></div>`).join("")}</div>
     ${AV_FIELDS.slice(3).map(([k, l, r]) => `<div><label>${l}</label><textarea class="short" id="lv_${k}" rows="${r}">${esc(a.sheet[k] || "")}</textarea></div>`).join("")}
-    <div class="actions sticky">${a.id ? '<button class="danger" id="lvDel">Delete avatar</button>' : ""}<span style="flex:1"></span><button id="lvBack">← Library</button><button class="primary" id="lvSave">Save</button></div>`);
+    <div class="actions sticky">${a.id ? '<button class="danger" id="lvDel">Delete avatar</button>' : ""}<span class="grow"></span><button id="lvBack">← Library</button><button class="primary" id="lvSave">Save</button></div>`);
   const sheet = () => Object.fromEntries(AV_FIELDS.map(([k]) => [k, $("lv_" + k).value]));
   const ensure = async () => { if (!a.id) { a = await api("/avatars", { method: "POST", body: { sheet: sheet(), name: $("lv_name").value, tag: $("lv_tag").value } }); } return a.id; };
   const prev = (url) => { $("lvPreview").innerHTML = `<img class="avatar" src="${esc(url)}" alt="">`; };
@@ -44,7 +44,7 @@ async function showAvatarEditor(id) {
   const showOpts = (aid) => {
     $("lvNote").innerHTML = opts.length ? `<b>Pick a picture.</b> Nothing is saved until you choose one.
       <div class="gallery">${opts.map((u) => `<figure><img loading="lazy" src="${thumbUrl(u, 480)}" alt=""><figcaption><button class="primary lvUse" data-url="${esc(u)}">Use this one</button></figcaption></figure>`).join("")}</div>
-      <div class="actions" style="justify-content:flex-start"><button id="lvMore">Draw 4 more</button></div><div class="hint">Drawn from: ${esc(look)}</div>` : "";
+      <div class="actions left"><button id="lvMore">Draw 4 more</button></div><div class="hint">Drawn from: ${esc(look)}</div>` : "";
     document.querySelectorAll(".lvUse").forEach((b) => b.onclick = async () => { a = await api(`/avatars/${aid}/use`, { method: "POST", body: { url: b.dataset.url } }); prev(a.image); opts = []; $("lvNote").textContent = "Saved."; });
     if ($("lvMore")) $("lvMore").onclick = () => gen(false);
   };
@@ -62,10 +62,10 @@ async function showAvatarEditor(id) {
   $("lvGen").onclick = () => gen(true);
 }
 
-// Player → Avatar: the library row (only when the library is on)
+// 🧰 → Avatar: the library row (only when the library is on)
 function avatarLibraryRow() {
   return `<div class="aiBox" id="avLib"><b>Avatar library</b> <small class="muted">pick which saved avatar this story uses</small>
-    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap;margin-top:6px"><select id="avLibSel"><option value="">Loading…</option></select><button id="avLibUse">Use in this story</button><button id="avLibSave" title="Save this story's avatar sheet and picture to the library">Save to library</button><button id="avLibMan">Manage…</button></div><div class="hint" id="avLibNote"></div></div>`;
+    <div class="actions left"><select id="avLibSel"><option value="">Loading…</option></select><button id="avLibUse">Use in this story</button><button id="avLibSave" title="Save this story's avatar sheet and picture to the library">Save to library</button><button id="avLibMan">Manage…</button></div><div class="hint" id="avLibNote"></div></div>`;
 }
 async function avatarLibraryInit() {
   const list = await api("/avatars");

@@ -15,7 +15,7 @@ async function showMoodTypes(startName, back) {
     <div class="hint">Every picture the app can draw is in a category. The defaults are Expressions, Actions, and three adult ones, Positions, Finishes and Other adult: rename them, change them, add your own. Each category is also a batch set: wherever you pick what to draw for a character, “All: &lt;category&gt;” draws every picture in it. For each picture you can change what it draws, how it is framed, when the narrator should use it, and flag it adult (NSFW). You always see the exact prompt that is sent.</div>
     <div class="mtwrap"><div class="mtlist"><input id="mtFilter" placeholder="Search…"><div id="mtItems"></div><button id="mtNew" class="primary" style="width:100%;margin-top:6px">＋ New picture</button><button id="mtCats" style="width:100%;margin-top:4px">⚙ Edit categories</button><button id="mtDrawSets" style="width:100%;margin-top:4px">📋 Draw sets</button></div>
     <div class="mted" id="mtEd"><p class="hint">Pick a picture on the left, make a new one, or edit the categories.</p></div></div>
-    <div class="actions"><span class="hint">${adultOk ? "" : "Adult pictures are hidden because this story has adult content off."}</span><span style="flex:1"></span><button id="mClose">Close</button></div>`);
+    <div class="actions"><span class="hint">${adultOk ? "" : "Adult pictures are hidden because this story has adult content off."}</span><span class="grow"></span><button id="mClose">Close</button></div>`);
   const close = () => { if (back) back(); else closeModal(); };
   $("mClose").onclick = close;
   const reload = async () => { data = await api(`/moods?sid=${story.id}`); list = data.moods; cats = data.categories; config = await api("/config"); if (typeof rememberMoodKinds === "function") rememberMoodKinds(list); };   // the cast Images tab remembers each picture's category: keep it current
@@ -39,7 +39,7 @@ async function showMoodTypes(startName, back) {
           <select class="cS"><option value="face" ${c.shot === "face" ? "selected" : ""}>Portrait</option><option value="body" ${c.shot === "body" ? "selected" : ""}>Action shot</option></select>
           <button class="cUp" title="Move up" ${i ? "" : "disabled"}>↑</button><button class="cDn" title="Move down" ${i < rows.length - 1 ? "" : "disabled"}>↓</button><button class="cDel" title="Delete this category (its pictures move to the first one)" ${rows.length > 1 ? "" : "disabled"}>×</button></div>
           <textarea class="short cNote" rows="2" placeholder="Note for the narrator: when to use the pictures in this category (optional)">${esc(c.note || "")}</textarea></div>`).join("")}
-        <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button id="catAdd">＋ New category</button><button id="catReset" title="Put the five default categories back (Expressions, Actions, Positions, Finishes, Other adult)">Back to the defaults</button><span style="flex:1"></span><button class="primary" id="catSave">Save categories</button><span class="hint" id="catMsg"></span></div>`;
+        <div class="actions left"><button id="catAdd">＋ New category</button><button id="catReset" title="Put the five default categories back (Expressions, Actions, Positions, Finishes, Other adult)">Back to the defaults</button><span class="grow"></span><button class="primary" id="catSave">Save categories</button><span class="hint" id="catMsg"></span></div>`;
       const read = () => document.querySelectorAll(".catrow").forEach((r) => { const c = rows[+r.dataset.i]; c.name = r.querySelector(".cN").value; c.nsfw = r.querySelector(".cA").checked; c.shot = r.querySelector(".cS").value; c.note = r.querySelector(".cNote").value; });
       document.querySelectorAll(".catrow").forEach((r) => {
         const i = +r.dataset.i;
@@ -77,9 +77,9 @@ async function showMoodTypes(startName, back) {
         ${field("mtTags", "Tags", m.tags, 2, "Comma-separated tags. Empty = the helper model writes them from the look (one small call).")}
         ${field("mtFTags", "Frame tags", m.framing_tags, 1, "")}</details>
       ${field("mtNote", "Note for the narrator: when to use it", m.note, 2, "Sent to the narrator with the picture's name, so it knows when to pick it. Optional for built-in ones.")}
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><button class="primary" id="mtSave">Save</button>${m.builtin ? `<button id="mtReset" ${m.edited || hasStory ? "" : "disabled"}>Reset to the built-in</button>` : isNew ? "" : `<button id="mtDel">Delete</button>`}<span class="hint" id="mtMsg"></span></div>
+      <div class="actions left"><button class="primary" id="mtSave">Save</button>${m.builtin ? `<button id="mtReset" ${m.edited || hasStory ? "" : "disabled"}>Reset to the built-in</button>` : isNew ? "" : `<button id="mtDel">Delete</button>`}<span class="hint" id="mtMsg"></span></div>
       <h3>The prompt sent with it</h3>
-      <div class="actions" style="justify-content:flex-start;flex-wrap:wrap"><label style="margin:0">Shown for</label><select id="mtChar">${chars.length ? chars.map((c) => `<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join("") : '<option value="">(no character has pictures yet)</option>'}</select>
+      <div class="actions left"><label style="margin:0">Shown for</label><select id="mtChar">${chars.length ? chars.map((c) => `<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join("") : '<option value="">(no character has pictures yet)</option>'}</select>
         <button id="mtShow">Show the prompt</button>${chars.length ? '<button id="mtDraw">Save and draw this for them</button>' : ""}</div>
       <div class="hint" id="mtInfo"></div>
       <label>Prompt</label><textarea class="short mono" id="mtPrompt" rows="9" readonly placeholder="Press “Show the prompt”."></textarea>
@@ -150,7 +150,7 @@ async function showDrawSets(back) {
     <div class="grid2 dsgrid"><div class="field"><label for="msBasic">Basic set</label><textarea id="msBasic" rows="12">${esc(data.basic)}</textarea></div>
       <div class="field"><label for="msExt">Extended set</label><textarea id="msExt" rows="12">${esc(data.extended)}</textarea></div></div>
     <div class="hint">Every image category (Expressions, Actions, Positions, Finishes…) is also a batch set of its own, listed as “All: …” wherever you pick what to draw.</div>
-    <div class="actions"><span class="hint" id="dsMsg"></span><span style="flex:1"></span><button id="mClose">Close</button><button class="primary" id="dsSave">Save</button></div>`);
+    <div class="actions"><span class="hint" id="dsMsg"></span><span class="grow"></span><button id="mClose">Close</button><button class="primary" id="dsSave">Save</button></div>`);
   let saved = { basic: $("msBasic").value, extended: $("msExt").value };
   $("mClose").onclick = () => {
     if (($("msBasic").value !== saved.basic || $("msExt").value !== saved.extended) && !confirm("Close without saving your changes to the draw sets?")) return;
@@ -183,7 +183,7 @@ async function showPicturePrompt(slug, mood, url, back, variant = {}) {
     <label>Prompt</label><textarea class="short mono" id="ppPrompt" rows="12">${esc(r.prompt)}</textarea>
     <label>Negative prompt</label><textarea class="short mono" id="ppNeg" rows="2">${esc(r.negative || "")}</textarea>
     <div class="hint">Change any words, then draw again: a new picture is made from exactly this text (the character's saved pictures are still sent as references, if the maker takes them). ${kept ? "The current picture is kept as an earlier version." : `<b>The new picture replaces this ${place ? "place" : "outfit"} picture. The old one, with any video, is not kept.</b> To keep it, first copy it (⧉).`} Some makers ignore the negative prompt.</div>
-    <div class="actions"><span class="hint" id="ppMsg"></span><span style="flex:1"></span><button id="ppReset">Undo my edits</button><button id="mClose">Close</button><button class="primary" id="ppGo">Draw again from this</button></div>`;
+    <div class="actions"><span class="hint" id="ppMsg"></span><span class="grow"></span><button id="ppReset">Undo my edits</button><button id="mClose">Close</button><button class="primary" id="ppGo">Draw again from this</button></div>`;
   const orig = r.prompt, origNeg = r.negative || "";
   $("mClose").onclick = () => back ? back() : closeModal();
   $("ppReset").onclick = () => { $("ppPrompt").value = orig; $("ppNeg").value = origNeg; };

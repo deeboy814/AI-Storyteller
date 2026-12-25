@@ -504,7 +504,20 @@ def _has_art(story: dict, name: str) -> bool:
 def resolve_alias(story: dict, name: str) -> str:
     """A generic label the narrator or tracker used for someone ("Innkeeper") becomes their real name once that character has a name AND pictures."""
     real = (story.get("char_alias") or {}).get(name)
-    return real if real and _has_art(story, real) else name
+    if real and _has_art(story, real):
+        return real
+    return cast_name(story, name)
+
+
+def cast_name(story: dict, name: str) -> str:
+    """The full name on the cast list for a short form of it ("Joren" for Joren Vale), when it can only mean one of them; else the name as given."""
+    low = " ".join(str(name).lower().split())
+    cast = [c for c in story.get("cast") or [] if c.get("name")]
+    if not low or any(c["name"].lower() == low for c in cast):
+        return next((c["name"] for c in cast if c["name"].lower() == low), name)
+    hits = [c["name"] for c in cast if low in [a.lower() for a in c.get("aka") or [] if isinstance(a, str)]
+            or low in (c["name"].lower().split()[0], c["name"].lower().split()[-1])]
+    return hits[0] if len(set(hits)) == 1 else name
 
 
 def apply_aliases(story: dict) -> bool:
@@ -821,8 +834,19 @@ def seed_from_text(story: dict, text: str) -> int:
         sec, k = f["id"].split(".", 1)
         if tr[sec].get(k) not in (None, ""):
             continue
-        if f is pf:
-            m = re.search(r"(?i)\b" + re.escape(f["label"]) + r"\b[^0-9\n]{0,60}?(-?\d+)", text) or re.search(r"(?i)\bpoints?\b[^0-9\n]{0,60}?(-?\d+)", text)
+        if f.get("start") not in (None, "") and f.get("kind") in ("slider", "number"):     # the author's own starting value wins over a guess from the sheet's words
+            try:
+                tr[sec][k] = int(float(f["start"])); n += 1
+                continue
+            except ValueError:
+                pass
+        if f is pf:       # "Points: 53" first, then "53 points" (a number before the label), and only then the loose "Free points to assign at the start: 5"
+            lab = re.escape(f["label"])
+            m = (re.search(r"(?i)(?<![\w])" + lab + r"\b[ \t]*[:=]?[ \t]*(-?\d+)", text)
+                 or re.search(r"(?i)(?<![\w.])(-?\d+)[ \t]+(?:[a-z]+[ \t]+){0,2}?" + lab + r"\b", text)
+                 or re.search(r"(?i)\b" + lab + r"\b[^0-9\n]{0,60}?(-?\d+)", text)
+                 or re.search(r"(?i)(?<![\w.])(-?\d+)[ \t]+(?:[a-z]+[ \t]+){0,2}?points?\b", text)
+                 or re.search(r"(?i)\bpoints?\b[^0-9\n]{0,60}?(-?\d+)", text))
         else:
             m = re.search(r"(?i)(?<![\w])" + re.escape(f["label"]) + r"\b[ \t]*[:=]?[ \t]*(-?\d+)", text)
         if m:
@@ -1133,6 +1157,82 @@ def _same_quest(a: str, b: str) -> bool:
     return bool(a and b and (a == b or a.startswith(b) or b.startswith(a)))
 
 
+# A quest or objective is finished only when the reply says so in so many words ("QUEST COMPLETED: ...", "Objective complete!", "you completed the quest",
+# a ticked box). A reward that is only offered ("Reward if completed: 10 XP") or a reply that only leads up to it ("waiting for you to mark it complete") is not.
+_NOT_YET = re.compile(r"\b(?:if|when|once|until|upon|on|after|before|to)\s+(?:\w+\s+){0,2}?(?:complet\w*|finish\w*|clear\w*)", re.IGNORECASE)
+_DONE_CUE = re.compile(r"\b(?:quest|objective|task|mission)s?\b\W*(?:\w+\W+){0,3}?(?:complete[d!]?|cleared|accomplished|fulfilled|finished|done)\b"
+                       r"|\b(?:complete[d]?|cleared|accomplished|fulfilled|finished)\s*[:!\-\u2014]"
+                       r"|\b(?:completed|finished|cleared|accomplished|fulfilled)\s+(?:the\s+|your\s+|an?\s+)?(?:\w+\s+){0,3}?(?:quest|objective|task|mission)"
+                       r"|[\u2713\u2714\u2611\u2705]|\[x\]", re.IGNORECASE)
+_QWORDS = set("quest objective task mission the a an and or of to in for with your you some".split())
+
+
+def _qwords(text: str) -> set:
+    return {w for w in re.findall(r"[a-z']{3,}", str(text).lower()) if w not in _QWORDS}
+
+
+def _says_done(reply: str, name: str) -> bool:
+    """Does the reply announce this quest or objective finished? A line with a completion cue that names it (or is a bare "objective complete" line)."""
+    want = _qwords(name)
+    lines = [_NOT_YET.sub(" ", ln) for ln in reply.split("\n")]
+    for i, ln in enumerate(lines):
+        if not _DONE_CUE.search(ln):
+            continue
+        near = " ".join(lines[max(0, i - 2):i + 3])
+        if not want or want & _qwords(near) or not _qwords(_DONE_CUE.sub(" ", ln)):
+            return True
+    return False
+
+
+def _reward_xp(reward: str) -> int:
+    m = re.search(r"(\d+)\s*XP\b", reward or "", re.IGNORECASE)
+    return int(m.group(1)) if m else 0
+
+
+def check_quests(story: dict, patch: dict, reply: str) -> list[str]:
+    """Before an AI-written patch is applied: a quest it marks completed, or an objective it ticks, that the reply does not actually announce as done is
+    put back (status active, objective not done), and that quest's XP reward is taken back out of an XP increase in the same patch. Returns what was put back."""
+    if not isinstance(patch, dict) or not reply:
+        return []
+    tr = story.get("tracker") or blank()
+    undone, xp_back = [], 0
+    for f in active_fields(story):
+        if f["kind"] != "quests" or f["id"].startswith("chars."):
+            continue
+        sec, k = f["id"].split(".", 1)
+        got = (patch.get(sec) or {}).get(k)
+        quests = clean_quests(got) if got not in (None, "") else None
+        if not quests:
+            continue
+        before = {q["name"].lower(): q for q in (tr.get(sec) or {}).get(k) or [] if isinstance(q, dict)}
+        for q in quests:
+            old = before.get(q["name"].lower()) or {}
+            was_done = {o.get("text", "").lower() for o in old.get("objectives") or [] if o.get("done")}
+            for o in q["objectives"]:
+                if o.get("done") and o.get("text", "").lower() not in was_done and not _says_done(reply, o.get("text", "")) and not _says_done(reply, q["name"]):
+                    o["done"] = False
+                    undone.append(f"{q['name']}: {o.get('text', '')}")
+            if q.get("status") == "completed" and old.get("status") != "completed" and not _says_done(reply, q["name"]):
+                q["status"] = "active"
+                undone.append(q["name"])
+                xp_back += _reward_xp(q.get("reward", ""))
+        patch[sec][k] = quests
+    if xp_back:
+        for f in active_fields(story):
+            xp_field = f.get("levels") or re.fullmatch(r"\s*(?:xp|exp|experience(?: points)?)\s*", str(f.get("label", "")), re.IGNORECASE)
+            if f.get("kind") not in ("number", "text") or not xp_field or f["id"].startswith("chars."):
+                continue
+            sec, k = f["id"].split(".", 1)
+            new, cur = (patch.get(sec) or {}).get(k), _num((tr.get(sec) or {}).get(k))
+            n = _num(new)
+            if n is None or cur is None or n - cur < xp_back:
+                continue
+            fixed = n - xp_back
+            fixed = int(fixed) if float(fixed).is_integer() else fixed
+            patch[sec][k] = re.sub(r"-?[\d,]+(?:\.\d+)?", str(fixed), str(new), count=1) if isinstance(new, str) else fixed
+    return undone
+
+
 def apply_patch(story: dict, patch: dict, turn: int, bad: list | None = None) -> list[dict]:
     """Apply an AI-written patch. Values are converted to what each field needs; values that don't fit are left out and, when `bad` is a list, reported there as (field id, name or None, value)."""
     fields = {f["id"]: f for f in active_fields(story)}
@@ -1256,6 +1356,68 @@ READ_RULES = """How to read the story:
 - Prefer the narrator's structured status text (a [SYSTEM NOTIFICATION] or status block with "Total", "Current Status", levels and stats) over prose. When it states a total or current value, use exactly that number; do not add up amounts yourself.
 - A number changes only when the narrator says it was gained, lost, spent or set. If the story does not state it, leave the field out. Number and slider fields take only numbers: words like "baseline" or "unchanged" are not numbers, so leave the field out.
 - Quests: keep each quest's name, objectives and reward wording exactly as the narrator wrote them; do not rename quests or invent objectives. Tick an objective only when the narrator says it is done (a checked box, "completed"), never for partial progress (16/20 is not done). Set status completed only when the narrator announces the quest complete and grants its reward in that same reply. A reward that was announced earlier stays in the quest's reward text; if no reward has been stated yet, use an empty string."""
+
+def gaps(story: dict, fields: list[dict], reply: str) -> str:
+    """Named characters in this reply whose tracked values were never filled in: the update only writes what changed, so without this a value such as
+    Trust would stay empty for the whole story."""
+    ask = [f for f in fields if f["id"].startswith("chars.") and f.get("kind") in ("slider", "status", "number")]
+    if not ask:
+        return ""
+    chars, rows = (story.get("tracker") or {}).get("chars") or {}, []
+    for c in story.get("cast") or []:
+        if c.get("player") or c.get("generic") or not re.search(rf"\b{re.escape(c['name'].split()[0])}\b", reply, re.IGNORECASE):
+            continue
+        miss = [f["id"].split(".", 1)[1] for f in ask if (chars.get(c["name"]) or {}).get(f["id"].split(".", 1)[1]) in (None, "")]
+        if miss:
+            rows.append(f"- {c['name']}: {', '.join(miss)}")
+    return ("STILL EMPTY (never filled in; if the character is really in this reply, also give the value that fits how they behave toward the player now, and for a "
+            "stranger a value near the neutral start of the range):\n" + "\n".join(rows[:6])) if rows else ""
+
+
+_EMPTY = {"unknown", "n/a", "na", "none", "null", "not present", "unspecified", "not specified", "unclear", "?", "-"}
+
+
+def right_now(story: dict, fields: list[dict], reply: str) -> str:
+    """For a local helper: the values that go stale fastest, asked for by name. A small model told to write "only what changed" often answers {} for a reply
+    that changed plenty, and then a status or a thought stays from an hour ago."""
+    rows = []
+    per = [f["id"].split(".", 1)[1] for f in fields if f["id"].startswith("chars.") and f.get("kind") in ("text", "status", "slider")]
+    if per:
+        # only the people who take part: they speak (their name on a picture tag) or are named more than once
+        seen = []
+        for c in story.get("cast") or []:
+            if c.get("player") or c.get("generic") or not c.get("name"):
+                continue
+            n = len(re.findall(rf"\b{re.escape(c['name'].split()[0])}\b", reply, re.IGNORECASE))
+            if n >= 2:
+                seen.append((n, c["name"]))
+        rows += [f"- chars, {n}: {', '.join(per[:5])}" for _, n in sorted(seen, reverse=True)[:4]]
+    for sec in ("scene", "me"):
+        ks = [f["id"].split(".", 1)[1] for f in fields if f["id"].startswith(sec + ".") and f.get("kind") == "text" and not f.get("custom")]
+        if ks:
+            rows.append(f"- {sec}: {', '.join(ks)}")
+    return ("ALWAYS GIVE THESE, as they stand at the END of this reply (repeat the old value if it still fits; a feeling is a few words, a thought is one short sentence in "
+            "that person's own voice; a number moves only a little, and only when this reply gives a reason; leave out anyone who is only talked about):\n" + "\n".join(rows)) if rows else ""
+
+
+def drop_empty(patch: dict) -> dict:
+    """Values that only say "not known" are left out, so they never replace a real value or fill a row for someone who isn't there."""
+    def ok(v):
+        return not (isinstance(v, str) and v.strip().strip(".").lower() in _EMPTY)
+    for sec in ("scene", "me"):
+        if isinstance(patch.get(sec), dict):
+            patch[sec] = {k: v for k, v in patch[sec].items() if ok(v)}
+    if isinstance(patch.get("chars"), dict):
+        out = {}
+        for n, vals in patch["chars"].items():
+            if not isinstance(vals, dict):
+                continue
+            keep = {k: v for k, v in vals.items() if ok(v)}
+            if keep and not (len(keep) < len(vals) and all(v in (0, "0") for v in keep.values())):
+                out[n] = keep
+        patch["chars"] = out
+    return patch
+
 
 EXTRACT_SYSTEM = """You keep the side panel for an interactive story. You are given the tracked fields, the current panel, the player's move and the narrator's reply.
 Reply with ONLY a JSON patch: {"scene": {key: value}, "me": {key: value}, "chars": {"Character Name": {key: value}}} containing ONLY the fields whose values actually CHANGED because of events in this reply, plus any newly appearing character with their starting values.

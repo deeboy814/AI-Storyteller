@@ -61,7 +61,7 @@ from app import store                                                    # noqa:
 if not str(pathlib.Path(store.DATA).resolve()).startswith(str(DATA)):
     sys.exit("Self-test stopped: the app did not use the temporary data folder, so nothing was run.")
 
-from app import backup, beats, clock, images, main, providers, rules          # noqa: E402
+from app import backup, beats, clock, images, main, providers, rules, tracker # noqa: E402
 from fastapi.testclient import TestClient                                # noqa: E402
 from PIL import Image, ImageOps                                          # noqa: E402
 
@@ -392,6 +392,16 @@ def test_local_models():
     cfg["providers"] = cfg["providers"] + [{"id": "local", "type": "ollama", "name": "Pretend Ollama", "base_url": "http://127.0.0.1:9", "api_key": ""}]
     cfg.update(num_ctx=8192, max_tokens=4096, local_mode=False, turn_digests=False, summarize_when=60, keep_recent=6)      # the ordinary summarising stays out of these checks
     store.save_config(cfg)
+    off = ["qwen3:14b", "qwen3.5:9b", "qwq:32b", "deepseek-r1:14b", "deepseek-v3.1:671b", "gemma4:26b", "gemma4:e4b", "magistral:24b", "phi4-reasoning:14b",
+           "phi4-mini-reasoning", "cogito:14b", "granite3.3:8b", "granite4:tiny-h", "exaone-deep:7.8b", "glm-4.6", "smollm3", "olmo-3:7b-think",
+           "hf.co/someone/Gemma-4-Story-26B-GGUF:Q4_K_M", "hf.co/someone/Qwen3-14B-GGUF:Q4_K_M", "hf.co/someone/DeepSeek-R1-Distill-Qwen-14B-GGUF:Q4_K_M",
+           "hf.co/someone/Some-Model-12B-Thinking-GGUF:Q4_K_M"]
+    on = ["gemma3:4b", "gemma2:9b", "mistral-small3.2:24b", "mistral-nemo", "llama3.1:8b", "qwen2.5:14b", "phi4:14b", "granite3.1-dense:8b",
+          "deepseek-coder-v2", "hf.co/someone/gemma-3-12b-GGUF:Q4_K_M", "hf.co/someone/Mistral-Story-24B-GGUF:Q3_K_L"]
+    check("thinking is switched off for the common local thinking models, and left alone for others",
+          all(map(providers.thinks_first, off)) and not any(map(providers.thinks_first, on)), [m for m in off + on if providers.thinks_first(m) != (m in off)])
+    check("a model Ollama says can think has it switched off even with an unknown name; gpt-oss gets its lowest setting",
+          providers.think_off("my-model", True) is False and providers.think_off("my-model") is None and providers.think_off("gpt-oss:20b") == "low", None)
 
     def long_story(reply_words, exchanges=14, rules_words=200):
         sid = new_story("Window", "FIRST-RULE: the keep is quiet. " + "Rule text here. " * (rules_words // 3) + " LAST-RULE.")
@@ -426,8 +436,8 @@ def test_local_models():
         everything = system + "".join(m["content"] for m in messages)
         check(f"local mode {word}: request plus reply limit fit in the window", total(asked) <= 8192, (total(asked), limit))
         check(f"local mode {word}: the whole story prompt and the newest move are kept", all(x in everything for x in ("FIRST-RULE", "LAST-RULE", "NEWEST-MOVE", "make it darker")), everything[:200])
-        gone_to = "left out of this move" in out if not local_mode else story(sid).get("summary_upto", 0) > 0 or "left out of this move" in out
-        check(f"local mode {word}: the oldest history makes way ({'summarised first or ' if local_mode else ''}left out with a notice), the newest reply stays",
+        gone_to = "sent shortened" in out if not local_mode else story(sid).get("summary_upto", 0) > 0 or "sent shortened" in out
+        check(f"local mode {word}: the oldest history makes way ({'summarised first or ' if local_mode else ''}shortened with a notice), the newest reply stays",
               "Reply number 0." not in everything and "Reply number 13." in everything and gone_to, (story(sid).get("summary_upto"), out[-200:]))
         check(f"local mode {word}: the reply keeps real room, within the reply setting", 1500 <= limit <= 4096, limit)
     c = store.load_config()
@@ -966,7 +976,8 @@ def test_layered():
                                        {"id": "b2", "title": "The Gull", "keys": ["gull"], "text": "GULL-LORE: a tavern run by Mara.", "always": False, "on": True, "priority": 5}]}
     s["summary"] = ("SUMMARY OF STORY SO FAR\n\nSetting and status: SO-FAR-HEAD: Rook owes the harbour guild.\n\nEvents in order:\n"
                     "1. MEM-ONE: Rook stole a ledger from the guild office.\n2. MEM-TWO: Mara promised Rook a room at the Gull.\n3. MEM-THREE: A storm sank the Heron.\n"
-                    "4. MEM-FOUR: Rook lost a dice game to Devin.\n5. MEM-FIVE: The guild posted a bounty.")
+                    "4. MEM-FOUR: Rook lost a dice game to Devin.\n5. MEM-FIVE: The guild posted a bounty.\n6. MEM-SIX: Devin sold Rook a forged pass.\n"
+                    "7. MEM-SEVEN: The watch searched the Gull.\n8. LATEST-EIGHT: Rook hid the ledger under the Gull's cellar stairs.")
     s["cast"] = [{"name": "Mara", "slug": "mara", "appearance": "", "bio": "", "moods": {},
                   "events": [{"id": "e1", "when": "Turn 2", "turn": 3, "text": "TIMELINE-MARA: Mara hid Rook from the watch.", "auto": True}]},
                  {"name": "Devin", "slug": "devin", "appearance": "", "bio": "", "moods": {}, "events": []}]
@@ -981,6 +992,12 @@ def test_layered():
     check("Local only turns Local-model mode on and remembers the goal", store.load_config()["local_mode"] and s.get("local_goal", "").startswith("GOAL-LINE"), r["config"])
     check("Local only keeps the story's earlier choices", (s.get("local_before") or {}).get("models", {}).get("story", {}).get("provider") == "fake", s.get("local_before"))
 
+    timed, real_measure = [], main.localai.measure
+
+    async def pretend_measure(prov, model, *a):
+        timed.append(model)
+        main.localai.learn(model, window=16384, top=32768)
+    main.localai.measure = pretend_measure
     picks_asked = []
 
     async def pick_spy(prov, model, system, messages, **kw):
@@ -991,7 +1008,9 @@ def test_layered():
     real_complete, providers.complete = providers.complete, pick_spy
     before = len(ASKED)
     out = client.post(f"/api/stories/{sid}/turn", json={"text": "NEW-MOVE: I ask Mara about the gull tavern."}).text
-    providers.complete = real_complete
+    providers.complete, main.localai.measure = real_complete, real_measure
+    check("a local model that was never timed is timed before its first move, also when opening the story did not do it", timed == ["llama-test"], timed)
+    main.localai.learn("llama-test", window=None)
     if len(ASKED) == before:
         check("a local-only turn is sent", False, out[-300:])
         store.save_config(saved)
@@ -1010,6 +1029,9 @@ def test_layered():
     check("the memory pick starts exactly like the reply request (so a local model reuses what it read)",
           len(picks_asked) == 1 and picks_asked[0][0] == system and picks_asked[0][1][:-1] == messages[:-1] and picks_asked[0][2] == "llama-test", len(picks_asked))
     check("long-term memory holds what the helper AI picked", "MEM-" in mem and mem.count("\n- ") <= 3, mem)
+    sofar = last[last.find("[Story So Far]"):last.find("[Recent Events Timeline]")]
+    check("[Story So Far] always shows the memory summary's newest events (they lead into the recent turns), and long-term memory does not repeat them",
+          "LATEST-EIGHT" in sofar and "MEM-SEVEN" in sofar and "MEM-ONE" not in sofar and "LATEST-EIGHT" not in mem, sofar)
     check("the always-on lore is not repeated at the end", "ALWAYS-LORE" not in last)
     check("the narrator is given a reply length, and room is kept for it", "about 600 words" in last and last.rstrip().endswith("paragraphs.]") and limit >= 600 * 1.4, (last[-200:], limit))
     call("POST", f"/api/stories/{sid}/local-only", json={"on": True, "model": "llama-test", "pictures": False, "length": "very_long"})
@@ -1018,6 +1040,39 @@ def test_layered():
     from app import layered as lay
     probe = {**story(sid), "turns": story(sid)["turns"] + [{"role": "user", "text": "PROBE-MOVE: I knock."}]}
     pl = lay.build(probe, store.load_config(), turn_notes="POINTS-NOTE: Perception +2.")[1][-1]["content"]
+    again = {**probe, "turns": probe["turns"][:-1] + [{"role": "user", "text": "I pick the lock on the cellar door."}, {"role": "assistant", "text": "You kneel by the door and think about it."},
+                                                      {"role": "user", "text": "Pick the cellar door lock."}]}
+    al = lay.build(again, store.load_config())[1][-1]["content"]
+    check("a move that asks again for last move's action gets a note to carry it out this time", "asked for this same action last turn" in al and "asked for this same action" not in pl, al[:900])
+    check("the last line tells the narrator to show the move happening, not system windows in its place", "actually doing it" in al[al.rfind("[Now write"):], al[-500:])
+    check("characters the story has not met yet (all values 0 / Unknown) are left out of the relationships",
+          "Unknown" not in lay.relationships({**probe, "tracker": {**(probe.get("tracker") or {}), "chars": {"Nobody": {"relationship": 0, "condition": "Unknown"}}}}, 2000))
+    from app import tracker as _tr
+    qs = {**story(sid), "sidebar": {"mode": "player", "fields": [], "schema": None, "editable": True,
+                                    "custom": [{"id": "me.xp", "label": "XP", "kind": "text"}, {"id": "me.quest_log", "label": "Quest log", "kind": "quests"}]}, "tracker": _tr.blank()}
+    qf = [f for f in _tr.active_fields(qs) if f["kind"] == "quests" and not f["id"].startswith("chars.")]
+    xf = [f for f in _tr.active_fields(qs) if f["id"] == "me.xp"]
+    if qf:
+        qsec, qk = qf[0]["id"].split(".", 1)
+        def qpatch():
+            p = {qsec: {qk: [{"name": "Get Ready", "objectives": [{"text": "Wash up, in private", "done": True}], "reward": "10 XP", "status": "completed"}]}}
+            if xf:
+                xsec, xk = xf[0]["id"].split(".", 1)
+                qs["tracker"].setdefault(xsec, {})[xk] = 100
+                p.setdefault(xsec, {})[xk] = "110/600"
+            return p
+        p1 = qpatch()
+        back = _tr.check_quests(qs, p1, "QUEST ACCEPTED: Get Ready\nOptional Objective: Wash up, in private\nReward if completed: 10 XP\n\nThe objective is still there, waiting for you to mark it complete.")
+        q1 = p1[qsec][qk][0]
+        check("the side panel does not mark a quest completed (or an objective done) that the reply only offered or led up to",
+              q1["status"] == "active" and not q1["objectives"][0]["done"] and back, (q1, back))
+        if xf:
+            check("...and its XP reward is not added", str(p1[xf[0]["id"].split(".")[0]][xf[0]["id"].split(".")[1]]).startswith("100"), p1)
+        p2 = qpatch()
+        _tr.check_quests(qs, p2, "[SYSTEM NOTIFICATION]\nQUEST COMPLETED: Get Ready\nReward: 10 XP")
+        check("a quest the reply announces as completed is marked completed", p2[qsec][qk][0]["status"] == "completed" and p2[qsec][qk][0]["objectives"][0]["done"], p2)
+    else:
+        check("the side panel has a quest log to test", False, [f["id"] for f in _tr.active_fields(qs)])
     check("app notes for the move (points spent, dice) come after the move, marked as not the move",
           pl.find("PROBE-MOVE") < pl.find("Notes from the app") < pl.find("POINTS-NOTE"), pl[:600])
     check("the layered request fits the window", main._est_tokens(system) + main.OLLAMA_OVERHEAD + sum(main._est_tokens(m["content"]) + 6 for m in messages) + limit <= 8192)
@@ -1031,8 +1086,66 @@ def test_layered():
     c["local_layout"] = "layered"
     store.save_config(c)
 
+    # A small model that answers with a reply it already gave: stopped, and written again
+    tries = []
+    again = " ".join(f"The keeper number{i} polishes a brass lamp by the harbour gate." for i in range(12))
+
+    async def parrot(prov, model, system, messages, **kw):
+        tries.append(messages[-1]["content"])
+        for w in (again if len(tries) == 1 else "A gull lands on the rail. " + " ".join(f"fresh{i}" for i in range(40)) + ".").split(" "):
+            yield w + " "
+    s = story(sid)
+    s["turns"].append({"role": "user", "text": "I greet the keeper."})
+    s["turns"].append({"role": "assistant", "text": again, "ts": 77.0})
+    store.save_story(s)
+    real_stream, providers.stream_chat = providers.stream_chat, parrot
+    try:
+        out = client.post(f"/api/stories/{sid}/turn", json={"text": "I leave the harbour."}).text
+    finally:
+        providers.stream_chat = real_stream
+    check("a reply that starts as a copy of an earlier one is stopped before it is shown, and written again with a note",
+          len(tries) == 2 and "repeated an earlier reply" in tries[1] and "A gull lands" in story(sid)["turns"][-1]["text"] and "polishes a brass lamp" not in "".join(l for l in out.split("\n") if '"delta"' in l), (len(tries), out[-300:]))
+    s = story(sid)
+    del s["turns"][-4:]
+    store.save_story(s)
+
+    # A story prompt that fills most of a small window: the turns that do not fit are sent as short lines, not dropped, and the last reply keeps its end
+    c = store.load_config()
+    long = {**story(sid), "base_prompt": "STORY-PROMPT: a harbour town. " + "Rules of the harbour. " * 600, "summary": "", "summary_upto": 0, "opening": ""}
+    long["turns"] = []
+    for i in range(6):
+        long["turns"] += [{"role": "user", "text": f"FIT-MOVE-{i}: I search the docks."},
+                          {"role": "assistant", "text": f"FIT-REPLY-{i} starts. " + "Fog rolls over the quay and gulls cry. " * 60 + f"FIT-END-{i}: the bell rings."}]
+    long["turns"].append({"role": "user", "text": "FIT-NOW: I run."})
+    fsys, fmsgs = lay.build(long, c)
+    fit = main._fit_ollama({"type": "ollama"}, fsys, fmsgs, c, long, lay.reply_tokens(long), bridge=True)
+    head = fmsgs[0]["content"]
+    check("turns that do not fit the window are sent as one short line each, oldest first, instead of being dropped",
+          fit["dropped"] > 0 and head.startswith("[Earlier in this scene") and "FIT-MOVE-0" in head and head.find("FIT-END-0") < head.find("FIT-MOVE-1") and "FIT-REPLY-1 starts" in head, (fit, head[:700]))
+    check("the reply before the move is always there (whole, or at least its end)", len(fmsgs) >= 3 and "FIT-END-5" in fmsgs[-2]["content"] and fmsgs[-1]["content"].count("FIT-NOW") >= 1, [m["content"][:80] for m in fmsgs])
+    check("with the note the request still fits the window",
+          main._est_tokens(fsys[0]["text"]) + main.OLLAMA_OVERHEAD + sum(main._est_tokens(m["content"]) + 6 for m in fmsgs) + min(fit["max_tokens"], 800) <= 8192, fit)
+    long["turns"].pop()
+    fits = main._layered_fit(long, {**c, "local_mode": True}, {"type": "ollama"})
+    check("the memory summary knows how many turns still fit, so it can fold the rest", fits is not None and 0 < fits < len(long["turns"]), fits)
+    tight = {**long, "base_prompt": long["base_prompt"] + "More rules of the harbour. " * 160}
+    tight["turns"] = long["turns"] + [{"role": "user", "text": "FIT-NOW: I run."}]
+    tsys, tmsgs = lay.build(tight, c)
+    main._fit_ollama({"type": "ollama"}, tsys, tmsgs, c, tight, lay.reply_tokens(tight), bridge=True)
+    check("when even the last exchange does not fit in full, the last reply keeps its end", any("FIT-END-5" in m["content"] for m in tmsgs) and not any("FIT-REPLY-5 starts" in m["content"] and "left out" not in m["content"] for m in tmsgs[1:-1]),
+          [m["content"][:120] for m in tmsgs])
+
     pv = call("POST", f"/api/stories/{sid}/local-only/preview", json={"move": "PREVIEW-MOVE"})
     check("the preview shows the layers without sending anything", "PREVIEW-MOVE" in pv["text"] and "[Previous History" in pv["text"] and pv["tokens"] > 0)
+    s = story(sid)
+    s["cast"][0]["moods"] = {"normal": "/portraits/mara/normal.png", "worried": "/portraits/mara/worried.png"}
+    s["places"] = [{"name": "The Gull", "url": "/images/gull.png"}]
+    s["art"] = {**(s.get("art") or {}), "portraits": True}
+    from app import prompting as _pr
+    _pr.pics_snap_sync(s, free=True)       # the saved copy the classic prompt keeps in its cached part; the layered prompt has no such part
+    store.save_story(s)
+    pl = lay_last(sid)
+    check("the layered prompt lists who has which portrait moods and the places, even with a saved picture list", "Mara: normal, worried" in pl and "The Gull" in pl, pl[-900:])
     av = call("PUT", f"/api/stories/{sid}/player", json={"avatar": {"name": "Rook", "short": "SHORT-ME: a wry dock smuggler."}, "user_notes": ""})
     call("PUT", f"/api/stories/{sid}/player", json={"avatar": {"name": "Rook"}, "user_notes": ""})
     check("the Avatar's short version is kept by windows that do not show it", story(sid)["avatar"].get("short", "").startswith("SHORT-ME"), story(sid)["avatar"])
@@ -1043,6 +1156,162 @@ def test_layered():
     check("switching Local only off puts the earlier choices back", s["models"].get("story", {}).get("provider") == "fake" and not s.get("local_only") and "local_before" not in s, s["models"])
     check("switching it off puts Local-model mode back as it was", store.load_config()["local_mode"] is False)
     store.save_config(saved)
+
+
+def test_local_learning():
+    """What the app learns about each local model, and the repairs for what small models get wrong."""
+    from app import localai, localfix, tracker as tr
+    cfg = {**store.load_config(), "num_ctx": 8192, "ctx_auto": True}
+    oll = {"type": "ollama"}
+    localai.learn("self-test-model", window=24576)
+    check("a measured model gets its own window", localai.window(cfg, oll, "self-test-model") == 24576)
+    check("a model that was not measured uses the setting", localai.window(cfg, oll, "never-measured") == 8192)
+    check("a context size picked by hand wins over the measured one", localai.window({**cfg, "ctx_auto": False}, oll, "self-test-model") == 8192)
+    check("online models are left alone", localai.for_model(cfg, {"type": "anthropic"}, "self-test-model") is cfg)
+    localai.note_usage("self-test-model", 10000, 7000)
+    fc = localai.for_model(cfg, oll, "self-test-model")
+    check("the size guess is corrected by what the model really counted", main._est_tokens("word " * 2000, fc) < main._est_tokens("word " * 2000), fc.get("_tok_ratio"))
+    localai.note_usage("self-test-model", 10000, 9000)
+    check("the correction goes up at once when a request was bigger than thought", localai.facts("self-test-model")["ratio"] == 0.9)
+    L = localai.loads_loose
+    check("slightly broken JSON is read", L('Here: {"a": +1, "b": True,}') == {"a": 1, "b": True} and L('```json\n[1, 2]\n```') == [1, 2])
+    check("JSON that was cut off keeps its complete part", (L('{"a": "one", "b": {"c": 2, "d": "thr') or {}).get("a") == "one")
+    check("text with no JSON gives nothing", L("Sorry, no.") is None)
+    st = {"cast": [{"name": "Joren Vale"}, {"name": "Mira Vale"}, {"name": "Kesh"}, {"name": "Hero", "player": True}], "tracker": tr.blank()}
+    check("a short name is matched to the full one on the cast list", tr.cast_name(st, "Joren") == "Joren Vale" and tr.cast_name(st, "Vale") == "Vale")
+    fields = [{"id": "chars.status", "label": "Status", "kind": "text"}, {"id": "scene.place", "label": "Place", "kind": "text"}]
+    ask = tr.right_now(st, fields, "Joren grins. Joren leans on the rail. Kesh was mentioned. Hero waits; Hero nods.")
+    check("a local helper is asked by name for who is in the reply", "Joren Vale: status" in ask and "Kesh" not in ask and "Hero" not in ask and "scene: place" in ask, ask)
+    p = tr.drop_empty({"chars": {"Pim": {"status": "Unknown", "trust": 0}, "Kesh": {"status": "N/A", "trust": 4}}, "scene": {"place": "Unknown", "time": "21:00"}})
+    check("'Unknown' values are dropped", p == {"chars": {"Kesh": {"trust": 4}}, "scene": {"time": "21:00"}}, p)
+    localai.learn("self-test-big", window=16384, top=32768)
+    big = {**story(new_story("Too long", "FIRST-RULE. " + "Rule text here. " * 3300)), "turns": [{"role": "user", "text": "I go in."}, {"role": "assistant", "text": "You go in. " * 60}, {"role": "user", "text": "I look."}]}
+    c, grew = main._stretch_window(big, localai.for_model(cfg, oll, "self-test-big"), oll, "self-test-big")
+    check("a story too long for the fast window gets a bigger one, and every call uses it", grew and c["num_ctx"] > 16384 and localai.window(cfg, oll, "self-test-big") == c["num_ctx"], (grew, c["num_ctx"]))
+    small = {**big, "base_prompt": "A quiet keep."}
+    c, grew = main._stretch_window(small, localai.for_model(cfg, oll, "self-test-big"), oll, "self-test-big")
+    check("the next story goes back to the fast window", not grew and c["num_ctx"] == 16384 == localai.window(cfg, oll, "self-test-big"), c["num_ctx"])
+
+    # copies of earlier replies
+    from app import localfix as lf
+    one = "The fog has crept closer now, curling between the legs of stalls like grey silk. Kesh looks up from the dark lantern and waits for you to speak.\n\n\"Who was here before me tonight, and what did they buy?\"\n\n`[M] Coins: 12`"
+    two = ("You climb the tower stairs two at a time, and the bell hums above you as if it knew your name. The fog has crept closer now, curling between the legs of stalls like grey silk. "
+           "Pim drops a pencil and stares at you with ink on both hands.\n\n`[M] Coins: 12`")
+    check("a reply that begins as an earlier one is recognised as a copy, a new one is not", lf.is_copy(" ".join(one.split()[:30]), [two, one]) and not lf.is_copy(" ".join(two.split()[:18]), [one]))
+    got, n = lf.drop_repeats(two, [one])
+    check("a sentence taken over from an earlier reply is removed, the rest and the status line stay", n == 1 and "grey silk" not in got and "Pim drops" in got and "Coins: 12" in got, (n, got))
+    check("nothing is removed when little would be left", lf.drop_repeats(one, [one]) == (one, 0))
+
+    # Ollama falling over
+    import httpx
+    ok = "".join(json.dumps(x) + "\n" for x in ({"message": {"content": "Hello."}}, {"done": True, "done_reason": "stop", "prompt_eval_count": 5, "eval_count": 2}))
+
+    def ollama_says(answers):
+        calls = []
+
+        def pretend(request):
+            if request.url.path != "/api/chat":
+                return httpx.Response(200, json={"template": "", "capabilities": []})
+            calls.append(1)
+            a = answers[min(len(calls), len(answers)) - 1]
+            if isinstance(a, Exception):
+                raise a
+            return httpx.Response(a[0], text=a[1])
+        real_client, real_sleep = providers.httpx.AsyncClient, providers.asyncio.sleep
+        providers.httpx.AsyncClient = lambda *a, **k: real_client(*a, **{**k, "transport": httpx.MockTransport(pretend)})
+
+        async def quick(*a):
+            await real_sleep(0)
+        providers.asyncio.sleep = quick
+
+        async def go():
+            return "".join([c async for c in providers._ollama({"base_url": "http://127.0.0.1:9"}, "m1", "rules", [{"role": "user", "content": "go"}], 0.9, 100, 8192, {}) if isinstance(c, str)])
+        try:
+            return asyncio.run(go()), len(calls)
+        except providers.ProviderError as e:
+            return "ERROR " + str(e), len(calls)
+        finally:
+            providers.httpx.AsyncClient, providers.asyncio.sleep = real_client, real_sleep
+    r = ollama_says([(500, '{"error":"llama runner process has terminated"}'), (200, ok)])
+    check("a local model that falls over while loading is tried once more", r == ("Hello.", 2), r)
+    r = ollama_says([(500, '{"error":"model requires more system memory: out of memory"}')])
+    check("...and when that does not help, the message says what to do", r[1] == 2 and "smaller" in r[0], r)
+    r = ollama_says([(200, json.dumps({"message": {"content": "{}"}}) + "\n" + json.dumps({"error": "prediction aborted, token repeat limit reached"}) + "\n")])
+    check("an answer that was finished before the model got stuck is kept", r == ("{}", 1), r)
+    r = ollama_says([(404, json.dumps({"error": "model 'm1' not found"}))])
+    check("a model that was removed is explained, without a second try", r[1] == 1 and "does not have the model" in r[0], r)
+
+    # items and money the narrator forgot to book
+    before_cfg = store.load_config()
+    store.save_config({**before_cfg, "local_mode": True, "providers": before_cfg["providers"]
+                       + [{"id": "local", "type": "ollama", "name": "Pretend Ollama", "base_url": "http://127.0.0.1:9", "api_key": ""}]})
+    sid = new_story("Ledger", "A market.")
+    s = story(sid)
+    s["models"] = {k: {"provider": "local", "model": "m"} for k in ("story", "recaps", "small")}
+    s["sidebar"] = {"mode": "player", "fields": [], "schema": None, "custom": tr.clean_custom([{"id": "me.coins", "label": "Coins", "kind": "number", "start": "12"}])}
+    s["inventory"] = {"on": True, "items": [{"id": "a", "name": "Rope", "qty": 1, "effect": "", "equipped": False}]}
+    s["tracker"] = {**tr.blank(), "me": {"coins": 12}}
+    s["turns"] = [{"role": "user", "text": "I buy a dried flower."}, {"role": "assistant", "ts": 5.0, "text": "You pay two coins and take the dried flower. The rope stays on your belt.\n\n`[M] Coins: 12`", "before": {"tracker": {"me": {"coins": 12}}}}]
+    store.save_story(s)
+    real, said = providers.complete, ['{"items": [{"name": "Dried flower", "n": 1, "use": "pretty"}, {"name": "Rope", "n": 1}, {"name": "Golden crown", "n": 1}, {"name": "2 coins", "n": -1}], "money": -2}']
+
+    async def ledger_ai(*a, **k):
+        return said[0]
+    providers.complete = ledger_ai
+    try:
+        asyncio.run(main._ledger_local(sid, 1))
+        s = story(sid)
+        check("a purchase the narrator did not book is added to the bag, without things already carried or not in the text",
+              sorted(i["name"] for i in s["inventory"]["items"]) == ["Dried flower", "Rope"] and next(i for i in s["inventory"]["items"] if i["name"] == "Rope")["qty"] == 1, s["inventory"])
+        check("...and its price comes off the money and the printed status line", s["tracker"]["me"]["coins"] == 10 and "Coins: 10" in s["turns"][1]["text"], (s["tracker"]["me"], s["turns"][1]["text"]))
+        s["turns"][1]["before"] = {"tracker": {"me": {"coins": 12}}}
+        store.save_story(s)
+        asyncio.run(main._ledger_local(sid, 1))
+        check("money the narrator changed itself is not charged twice", story(sid)["tracker"]["me"]["coins"] == 10, story(sid)["tracker"]["me"])
+        fixed = localfix.fix_format('`[Kesh/sad]` "Oh." They stop.\n`"You found it."`', ["Kesh"])[0]
+        check("a picture tag in the wrong brackets and a spoken line in code quotes are put right", fixed == '![](portrait:Kesh/sad)\n"Oh." They stop.\n"You found it."', fixed)
+        from app import localai, localrt
+        seen, card = [{"name": "test-fit", "share": 0.93, "size_gb": 12.3, "ctx": 16384}], {"free_gb": 1.0, "total_gb": 15.9}
+
+        async def fake_loaded(cfg=None):
+            return seen
+        keep = localrt.ollama_loaded, localrt.vram
+        localrt.ollama_loaded, localrt.vram = fake_loaded, lambda: card
+        try:
+            how = lambda: asyncio.run(localrt._can_seat("test-fit", {}))
+            check("a model a few layers off the card is put on it whole when it just fits, and only loaded again when there is plenty of room",
+                  how() == "whole" and (card.update(free_gb=2.0) or how()) == "again" and (card.update(free_gb=0.3) or how()) == "", card)
+            card["free_gb"] = 1.0
+            localai.learn("test-fit", whole=16384)
+            check("...which is remembered for that window only, and not tried again", localai.whole("test-fit", 16384) == {"num_gpu": 99} and not localai.whole("test-fit", 8192) and how() == "", localai.facts("test-fit"))
+
+            async def turns():
+                order = []
+
+                async def picture():
+                    await localrt.wait_for_text()
+                    with localrt.drawing():
+                        order.append("picture")
+                old = localrt.one_at_a_time
+                localrt.one_at_a_time = lambda cfg: True
+                try:
+                    with localrt.writing():
+                        job = asyncio.create_task(picture())
+                        await asyncio.sleep(0.2)
+                        order.append("text")
+                    localrt._text["end"] = 0
+                    await job
+                finally:
+                    localrt.one_at_a_time = old
+                return order
+            check("a picture waits until the text model has finished", asyncio.run(turns()) == ["text", "picture"])
+        finally:
+            localrt.ollama_loaded, localrt.vram = keep
+        plain = localfix.quote_status(localfix.drop_heading("# Narrator's reply\n\nYou wait.\n\n[M] Coins: 10"), story(sid))
+        check("a copied heading goes, and a bare status line gets its quotes back", plain == "You wait.\n\n`[M] Coins: 10`", plain)
+    finally:
+        providers.complete = real
+        store.save_config(before_cfg)
 
 
 def lay_last(sid):
@@ -1159,14 +1428,70 @@ def test_refusals():
     check("a refusal with no reason says so, and never makes one up", e.reason == "" and "gave no reason" in str(e), str(e))
 
 
+def test_stat_points():
+    sid = new_story("Points test")
+    s = story(sid)
+    stats = [{"id": f"me.{k}", "label": k.title(), "kind": "number", "custom": True, "start": "5", "unit": ""} for k in ("strength", "agility")]
+    s["sidebar"] = {**(s.get("sidebar") or {}), "custom": stats + [{"id": "me.points", "label": "Points", "kind": "number", "custom": True, "start": "53", "unit": "",
+                                                                    "spend_on": ["me.strength", "me.agility"]}]}
+    s["avatar"] = {"abilities": "Starts with 53 points to assign across two stats (each starting at 5)."}
+    s["tracker"] = tracker.blank()
+    store.save_story(s)
+    v = call("GET", f"/api/stories/{sid}/points")
+    check("the starting points are the story's own number, not a stat's 5 from the sheet's words", v["points"] == 53, v)
+    call("POST", f"/api/stories/{sid}/spend", json={"id": "me.strength", "n": 3})
+    new = call("POST", f"/api/stories/{sid}/restart", json={})["story"]
+    me = new["tracker"]["me"]
+    check("a restarted story starts with the full starting points and stats again", me.get("points") == 53 and me.get("strength") == 5, me)
+    check("and the points screen shows them", call("GET", f"/api/stories/{new['id']}/points")["points"] == 53)
+    t = {"sidebar": {"mode": "player", "fields": [], "custom": [{"id": "me.points", "label": "Points", "kind": "number", "custom": True, "spend_on": ["me.points"]}]}}
+    got = []
+    for text in ("53 points to assign across seven stats (each starting at 5)", "Unassigned points: 12", "Free points to assign at the start: 5"):
+        t["tracker"] = tracker.blank()
+        tracker.seed_from_text(t, text)
+        got.append(t["tracker"]["me"].get("points"))
+    check("points are read from the sheet's words: '53 points ... at 5', 'points: 12', 'Free points to assign at the start: 5'", got == [53, 12, 5], got)
+
+
+def test_story_settings():
+    from app import layered, prompting
+    sid = new_story()
+    before = call("GET", "/api/config")
+    s = call("PUT", f"/api/stories/{sid}/settings", json={"nsfw": True, "auto_replies": False, "clock": {"mode": "on", "start": "08:00", "minutes": 15}, "statsheets": {"on": True},
+             "prefs": {"temperature": 9, "max_tokens": 700, "events_mode": "off", "ui_size": 125, "ui_bg": "red", "ui_text": "#112233", "claude_thinking": True, "api_key": "x", "keep_recent": ""}})
+    check("a story keeps its own settings, checked and limited", s["prefs"] == {"temperature": 2, "max_tokens": 700, "events_mode": "off", "ui_size": 125, "ui_text": "#112233", "claude_thinking": True}, str(s["prefs"]))
+    check("the switches in Story settings are saved", s["nsfw"] is True and s["clock"]["minutes"] == 15 and s["statsheets"]["on"] is True)
+    check("the app's own settings do not change", call("GET", "/api/config") == before)
+    s = call("PUT", f"/api/stories/{sid}/settings", json={"rule_check": True})
+    check("what is not sent stays as it was", s["nsfw"] is True and s["prefs"]["max_tokens"] == 700 and s["rule_check"] is True)
+    cfg = store.load_config()
+    own = store.story_config(cfg, s)
+    check("a story's settings go on top of the app's", own["max_tokens"] == 700 and own["temperature"] == 2 and own["keep_recent"] == cfg["keep_recent"] and cfg["max_tokens"] != 700)
+    s = call("PUT", f"/api/stories/{sid}/settings", json={"prefs": {}})
+    check("back to the same as the app", s["prefs"] == {} and store.story_config(cfg, s) is cfg)
+    s = call("PUT", f"/api/stories/{sid}", json={"title": "Renamed", "base_prompt": "A quiet keep."})
+    check("editing the story's text leaves its settings alone", s["nsfw"] is True and s["rule_check"] is True and s["statsheets"]["on"] is True)
+    st = prompting.clean_style({"pov": "first", "tense": "nonsense", "language": " Spanish ", "avoid": "x" * 900})
+    block = prompting.style_block({"style": st})
+    check("narration: known choices and free text only", st.get("pov") == "first" and "tense" not in st and st["language"] == "Spanish" and len(st["avoid"]) == 600, str(st)[:120])
+    check("narration: language and things to leave out reach the narrator", "Spanish" in block and "xxx" in block)
+    told = {**store.load_story(sid), "base_prompt": "Second person, present tense.", "style": {"pov": "first"}, "turns": [{"role": "user", "text": "I wait."}]}
+    plain = {**told, "style": {"tone": "grim"}}
+    last = lambda st: prompting.build(st).request()[1][-1]["content"]
+    check("narration: a chosen point of view replaces the story prompt's, and goes with the newest message", "replace whatever the story prompt says" in prompting.style_block(told)
+          and "first person" in last(told) and "first person" in layered.build(told)[1][-1]["content"])
+    check("narration: other choices leave the story's own rules first", "Exception" not in prompting.style_block(plain) and "VOICE OF THIS REPLY" not in last(plain))
+
+
 TESTS = [("The code", test_code), ("Page and server match", test_page_calls), ("Saving", test_saving), ("Story turns", test_turns),
          ("Pictures and the picture bin", test_pictures), ("Backups", test_backups), ("World clock", test_clock),
          ("Draw sets", test_draw_sets), ("Story warnings", test_warnings), ("Local models' window", test_local_models),
          ("Claude's reply limit", test_reply_limit),
          ("Time-of-day story events", test_clock_events), ("Keeping the picture maker running", test_picture_maker),
          ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden), ("Welcome guide", test_welcome),
-         ("Local-only play", test_layered), ("Making up characters", test_invent),
-         ("Video", test_video), ("Refused requests", test_refusals)]
+         ("Local-only play", test_layered), ("Local models", test_local_learning), ("Making up characters", test_invent),
+         ("Video", test_video), ("Refused requests", test_refusals), ("Stat points", test_stat_points),
+         ("Settings of one story", test_story_settings)]
 
 
 def run() -> int:

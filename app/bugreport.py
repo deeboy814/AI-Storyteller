@@ -244,7 +244,7 @@ def story_snapshot(story: dict, include_text: bool, last_turns: int) -> dict:
         "counts": {"turns": len(turns), "your_moves": sum(1 for t in turns if t.get("role") == "user"), "replies": sum(1 for t in turns if t.get("role") == "assistant"), "summary_upto": story.get("summary_upto", 0),
                    "summary_chars": len(story.get("summary") or ""), "prompt_chars": len(story.get("base_prompt") or ""), "opening_chars": len(story.get("opening") or ""), "pinned_facts": len(story.get("pinned_facts") or []),
                    "cast": len(cast), "places": len(story.get("places") or []), "species": len(story.get("species") or {}), "lore_entries": len(lb.get("items", [])), "beats": len(b.get("items", []))},
-        "options": {k: story.get(k) for k in ("nsfw", "rule_check", "code_check", "format_fix", "narrator_acts", "auto_replies", "use_state_block", "opening_in_context", "group_cast", "dice", "clock", "prompt_derived") if story.get(k) is not None},
+        "options": {k: story.get(k) for k in ("nsfw", "rule_check", "code_check", "format_fix", "narrator_acts", "auto_replies", "use_state_block", "opening_in_context", "group_cast", "dice", "clock", "prompt_derived", "prefs") if story.get(k) is not None},
         "models": story.get("models"), "art": {k: v for k, v in (story.get("art") or {}).items() if k not in ("direction", "setting", "negative") or include_text},
         "sidebar": {"mode": (story.get("sidebar") or {}).get("mode"), "fields": (story.get("sidebar") or {}).get("fields"), "custom": [{k: v for k, v in f.items() if k != "note"} for f in (story.get("sidebar") or {}).get("custom", [])]},
         "tracker": {k: v for k, v in tr.items()}, "state": story.get("state") if include_text else "<left out>",
