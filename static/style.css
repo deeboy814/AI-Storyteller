@@ -209,6 +209,7 @@ button.charcard { padding: 0; text-align: left; border-radius: 12px; overflow: h
 .aiHead small { color: var(--muted); margin-left: 6px; }
 .aiKey { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
 .aiKey input { flex: 1; min-width: 200px; }
+.menucard { font: 14px/1.5 system-ui, sans-serif; } .menucard h3 { margin: 0 0 8px; } .menucard .mcx { float: right; } .menucard p { margin: 3px 0; }
 .aiBox .hint button { font-size: 12px; padding: 1px 8px; margin-left: 6px; }
 
 .mash { display: grid; grid-template-columns: 1fr 1fr; aspect-ratio: 3 / 2; gap: 1px; background: var(--panel); }
@@ -616,8 +617,9 @@ body.booting #app{visibility:hidden}
 /* ---- side panel, tabbed style: underline tabs, a "you" card, cards for people ---- */
 #sidebar { padding: 0 0 16px; }
 #sidebar > *:not(.ptabs):not(.chgbar) { margin-left: 14px; margin-right: 14px; }
-.ptabs { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: nowrap; gap: 0; margin: 0 !important; padding: 0 6px; background: var(--panel); border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; align-items: stretch; }
-.ptabs::-webkit-scrollbar { display: none; }
+.ptabs { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: nowrap; gap: 0; margin: 0 !important; padding: 0 6px; background: var(--panel); border-bottom: 1px solid var(--line); align-items: stretch; }
+.ptabrow { flex: 1 1 0; min-width: 0; display: flex; overflow-x: auto; scrollbar-width: none; } .ptabrow::-webkit-scrollbar { display: none; }
+.ptabgo { flex: none; width: 20px; padding: 0; background: none; border: 0; border-radius: 0; color: var(--text); font-size: 17px; line-height: 1; cursor: pointer; } .ptabgo:hover { color: var(--accent2); } .ptabgo:disabled { opacity: .25; cursor: default; } .ptabgo.hidden { display: none; }
 .ptab { flex: 1 0 auto; white-space: nowrap; cursor: pointer; padding: 11px 9px 9px; font-size: 12.5px; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0; color: var(--muted); }
 .ptab:hover { color: var(--text); }
 .ptab.on { color: var(--text); border-bottom-color: var(--accent2); background: none; font-weight: 600; }
@@ -639,7 +641,7 @@ body.booting #app{visibility:hidden}
 body.seethru #sidebar .ptabs { background: var(--app-panel); }
 
 /* ---- left panel: your stories and shortcuts ---- */
-#leftbar { width: 244px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 12px 10px; border-right: 1px solid var(--line); background: var(--panel); font-size: 14px; overflow: hidden; }
+#leftbar { width: 244px; flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px 12px 10px; border-right: 1px solid var(--line); background: var(--panel); font-size: 14px; overflow-x: hidden; overflow-y: auto; }
 #leftbar.hidden { display: none; }
 .lbhead { display: flex; align-items: center; font-size: 15px; } .lbclose { background: none; border: 0; color: var(--muted); font-size: 16px; padding: 0 4px; cursor: pointer; }
 .lbnew { width: 100%; padding: 9px 10px; }
@@ -658,8 +660,7 @@ body.seethru #leftbar { background: var(--app-panel); }
 button.icon.mobonly { display: none; }
 @media (max-width: 760px) { #leftbar, .lefttab { display: none !important; } button.icon.mobonly { display: inline-flex; } }
 
-/* the tools panel already has Home and Settings: hide their copies in the top bar while it is open (wide screens) */
-@media (min-width: 761px) { body.leftopen #btnHome, body.leftopen #btnSettings { display: none; } }
+@media (min-width: 761px) and (max-width: 1000px) { .tools select { max-width: 130px; } }      /* room for every button of the top bar */
 button.icon.lbl { width: auto; padding: 0 12px; gap: 6px; font-size: 14px; } button.icon.lbl span { font-family: system-ui, sans-serif; }
 #leftbar .lbnav.lbtools { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; } #leftbar .lbnav.lbtools button, #leftbar .lbnav.bottom button, #modalCard .lbnav.lbtools button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; text-align: left; padding: 10px 12px; font-size: 14px; }
 #leftbar .lbnav.lbtools button small { margin-left: auto; color: var(--muted); } #modalCard .lbnav.lbtools { display: flex; flex-direction: column; gap: 8px; }
@@ -1008,3 +1009,19 @@ body.sansstory #narrative, body.sansstory .uiprev { font-family: var(--sans); }
 @media (max-width: 760px) { .card.tall { height: 100%; } }
 .card code { overflow-wrap: anywhere; }
 .hhead { flex-wrap: wrap; gap: 8px; } .hhead h1, .hhead button, .hhead .btnlike { white-space: nowrap; } .hhead button, .hhead .btnlike { font-size: 14px; padding: 8px 12px; margin: 0; }
+
+/* ---- side panel tabs: the editor in the settings, and what it adds to the panel ---- */
+.tabrow { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px; margin: 6px 0; background: var(--panel2); }
+.tabrow.off .tbName, .tabrow.off .tbSum { opacity: .55; }
+.tabhead { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.card .tabhead input[type=checkbox] { flex: none; width: auto; margin: 0; } .card .tabhead .tbName { flex: 1 1 130px; width: auto; min-width: 0; margin: 0; }
+.tabrow .tbSum { margin: 5px 0 0; }
+.tabbody { margin-top: 8px; border-top: 1px solid var(--line); }
+.tabblock { padding: 7px 0; border-bottom: 1px solid var(--line); }
+.card .tabblock > label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0; }
+.tabblock > label > span { min-width: 0; } .tabblock b { font-weight: 600; color: var(--text); } .tabblock small { display: block; color: var(--muted); font-size: 12px; }
+.card .tabblock select { flex: none; width: auto; margin: 0; }
+.tabpicks { display: flex; flex-wrap: wrap; gap: 2px 14px; padding: 6px 0 0 10px; }
+.card .tabtext { display: block; margin: 8px 0 0; }
+.ptabcfg { float: right; background: none; border: 0; padding: 0 2px; margin: 0; font-size: 12px; line-height: inherit; color: var(--muted); cursor: pointer; } .ptabcfg:hover { color: var(--text); }
+.tabnote { white-space: pre-wrap; margin-bottom: 8px; }

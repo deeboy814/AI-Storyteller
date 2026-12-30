@@ -60,6 +60,7 @@ DEFAULT_CONFIG = {
     "ui_narr_dim": 38,          # how much the narration is dimmed in two-tone mode (percent toward the background)
     "ui_backdrop": False,       # show the story's generated backdrop on the sides of the screen
     "ui_backdrop_dim": 55,      # how much to darken the backdrop (percent)
+    "sidebar_tabs": None,               # the side panel's tabs for stories without their own layout (see tracker.clean_tabs); None = the usual tabs
     "sidebar_default_mode": "prompt",   # side panel for new stories: "prompt" (the story prompt decides), "player" (you pick fields), "ai" (the AI decides)
     "rt_text": False,           # Home settings: load the story's local text model when selected, unload ones nothing uses
     "rt_comfy": False,          # ...and start ComfyUI when needed, stop (or free) it after it has been idle

@@ -118,6 +118,7 @@ function renderHeader() {
   te.onclick = () => editTitleInline($("title"), story.id, story.title, (nt) => { story.title = nt; renderHeader(); });
   $("subtitle").textContent = story ? (story.subtitle || "") + (story.nsfw ? "  ·  🔞 adult content on" : "") : "";
 }
+let menuCard = null;      // the list a menu command showed: {sid, at, title, text}; it goes with the next move, or with its ✕
 function renderNarrative(streamText = null, scroll = "bottom") {   // scroll: "bottom" (open a story), "keep" (stay where the reader is), "anchor" (start of your newest move)
   const box = $("narrative"), keepY = box.scrollTop;
   newMoodSeen.clear(); applyPortraitSize();
@@ -135,10 +136,13 @@ function renderNarrative(streamText = null, scroll = "bottom") {   // scroll: "b
     html += `<div class="turn ${t.role}${t.bookmark ? " bm" : ""}" data-i="${i}">${t.bookmark ? `<div class="bmlabel">★ ${esc(t.bookmark)}</div>` : ""}${inner}${turnBar(t, i, lastAi)}</div>`;
   });
   portraitSeed = story.turns.length; portraitCount = 0;
+  if (menuCard && (menuCard.sid !== story.id || menuCard.at !== story.turns.length)) menuCard = null;
+  if (menuCard) html += `<div class="aiBox menucard"><button class="mcx" title="Close" aria-label="Close">✕</button><h3>📋 ${esc(menuCard.title)}</h3>${md(menuCard.text.replace(/^- (?=[✓○])/gm, "").replace(/^- /gm, "• "))}<small class="muted">Shown by the app. The story has not moved.</small></div>`;
   if (streamText !== null) html += `<div class="typing" style="min-height:${Math.max(200, box.clientHeight - 40)}px">${md(stripState(streamText)) || ""}</div>`;   // room below, so your move can sit at the top of the page while the reply grows
   if (!story.turns.length && streamText === null)
     html += '<div class="empty">Your story is ready.<br><button class="primary" id="eBegin">Begin the story</button></div>';
   box.innerHTML = html;
+  if (menuCard) box.querySelector(".mcx").onclick = () => { menuCard = null; renderNarrative(null, "keep"); };
   if ($("eBegin")) $("eBegin").onclick = () => send("Begin the story.");
   box.querySelectorAll(".altpick").forEach((b) => b.onclick = async () => {
     try { story = await api(`/stories/${story.id}/opening/choose`, { method: "POST", body: { index: +b.dataset.i } }); renderAll(false); }
@@ -349,7 +353,7 @@ function setBusy(b) {
 // ---------- playing a turn ----------
 const rollText = (r) => `${r.label ? r.label + " " + (r.mod >= 0 ? "+" : "") + r.mod + ": " : ""}d20 ${r.die}${r.rolls && r.rolls.length > 1 ? " (" + r.rolls.join(", ") + ")" : ""} = ${r.total} vs ${r.dc} (${r.difficulty}): ${r.outcome}${r.auto ? " · automatic" : ""}`;
 // Story commands (▶ Continue, ⚔ Continue the fight, 🔞 Full adult scene) are sent with a move; the adult one can be "armed" so it goes with the next move(s)
-const CMD_LABEL = { continue: "▶ Continue", fight: "⚔ Continue the fight", adult: "🔞 Full adult scene", improvise: "✍ Improvise", ooc: "💬 Out of character (OOC)" };
+const CMD_LABEL = { continue: "▶ Continue", fight: "⚔ Continue the fight", adult: "🔞 Full adult scene", improvise: "✍ Improvise", ooc: "💬 Out of character (OOC)", menu: "📋 Menu command" };
 // Writing mode: how the narrator treats the next move. "" = normal; "improvise" = it also writes your character; "ooc" = you are talking to the author, the story does not move.
 let wmode = "";
 const wmodeKeep = () => { try { return localStorage.getItem("wmodeKeep") === "1"; } catch (e) { return false; } };
@@ -405,7 +409,7 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
   // optimistic display of the player's line + streaming reply
   justOk = null;
   story.turns.push({ role: "user", text, ...(how ? { frame: how } : {}), ...(cmds.length ? { cmds, cmd_opts: cmdOpts } : {}), ...(roll ? { roll } : {}) });
-  let acc = "", failed = null, srvNote = "", failBy = null;
+  let acc = "", shown = null, failed = null, srvNote = "", failBy = null;
   renderNarrative("", "anchor"); genStatus("writing", 0);
   try {
     const r = await fetch(`/api/stories/${story.id}/turn`, {
@@ -428,6 +432,7 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
         if (ev.t === "delta") { acc += ev.v; const ty = $("narrative").querySelector(".typing"); if (ty) { portraitSeed = story.turns.length; portraitCount = 0; newMoodSeen.clear(); patchStream(ty, md(stripState(acc))); } genStatus("writing", stripState(acc).split(/\s+/).filter(Boolean).length); }
         else if (ev.t === "reset") { acc = ""; genStatus("writing", 0, "That repeated an earlier reply. Writing it again…"); }
         else if (ev.t === "done") story = ev.story;
+        else if (ev.t === "menu") shown = ev.v;
         else if (ev.t === "error") { failed = ev.v; failBy = ev.by || null; }
         else if (ev.t === "note") srvNote = ev.v;
         else if (ev.t === "status" && ev.v === "remembering" && !acc) genStatus("writing", 0, "Picking memories…");
@@ -437,6 +442,13 @@ async function send(text, override, forceBudget = false, note = "", redraw = fal
       }
     }
   } catch (e) { failed = e.message; }
+  if (shown && !failed) {              // a list the app keeps itself ("Quests", "Status"): it is shown under the last reply and the story does not move
+    story.turns.pop(); menuCard = { sid: story.id, at: story.turns.length, ...shown };
+    genStatus(null); setBusy(false); renderAll(true);
+    const card = $("narrative").querySelector(".menucard"); if (card) card.scrollIntoView({ block: "nearest" });
+    if (!window.matchMedia("(pointer: coarse)").matches) $("input").focus();
+    return;
+  }
   if (failed) {
     try { failed = JSON.parse(failed).detail || failed; } catch (e) { /* plain text */ }
     try { story = await api("/stories/" + story.id); }  // drop the unsaved optimistic turn
@@ -880,6 +892,8 @@ async function showSettings(tab = "AI") {
         ${field("Longest reply", `<input id="sMax" type="number" step="128" min="256" value="${config.max_tokens}">`, "tokens (about ¾ of a word each). Replies stop here.")}<div></div></div>
       <h3>New stories start with</h3>
       <div class="grid2">${field("Side panel", '<select id="sbDefault"><option value="prompt">Leave it to the prompt author</option><option value="player">I choose the fields</option><option value="ai">Let the AI decide</option></select>', "What the side panel shows until you change it for that story.")}<div class="span2"><div id="artStyleBox"></div></div></div><div id="aiPickImg" class="hidden"></div>
+      <h3>Side panel tabs</h3><div class="hint">For every story that does not have its own tabs. Tick the tabs you want, rename or move them, and press What it shows to choose what is on each. ＋ Make a tab adds one of your own. A usual tab stays hidden while it has nothing to show. To pick single trackers, give the story its own tabs: 📝 Story → ⚙ Story settings → Side panel.</div>
+      <div id="sTabsBox"></div>
       <h3>Reuse across stories</h3>
       <label class="chk top"><input type="checkbox" id="sAvLib" ${config.avatar_library ? "checked" : ""}><span><b>Avatar library</b><span class="hint">Create several player avatars (a sheet and a picture each) and reuse them in any story. Each story uses exactly one, as its own copy. Adds a library row to 🧰 → Avatar; the avatars themselves are under 📚 Library on the Home screen. Off by default.</span></span></label>
       <div class="hint">Reusing a character's pictures from another story is a picture setting: 🖼 Art → Picture makers.</div>
@@ -977,6 +991,7 @@ async function showSettings(tab = "AI") {
   $("sFind").onclick = () => showFindSetting();
   $("sStorage").onclick = () => showStorage();
   $("sbDefault").value = config.sidebar_default_mode || "prompt";
+  const appTabs = tabsEditor($("sTabsBox"), config.sidebar_tabs || defaultTabs(), () => []);
   const ctxMode = () => { const auto = $("sCtxAuto").value === "auto"; $("sCtxNote").textContent = auto ? "Only used for a model that has not been measured yet." : "8192 is safe on 12 GB of video memory."; $("sCtxModels").classList.toggle("hidden", !auto); };
   $("sCtxAuto").onchange = ctxMode; ctxMode();
   const ctxModels = async () => {      // each installed model with the size measured for it
@@ -1062,8 +1077,9 @@ async function showSettings(tab = "AI") {
   const rtRefresh = async () => {
     try {
       const r = await api("/runtime"), loaded = r.ollama.loaded.map((m) => `${esc(m.name)} (${m.size_gb} GB)`).join(", ") || "nothing loaded";
+      if (!$("rtStatus")) return;          // the window was closed, or shows something else by now
       $("rtStatus").innerHTML = `<div>Text (Ollama): <b>${loaded}</b></div><div>Pictures (ComfyUI): <b>${r.comfy.up ? "running" : "not running"}</b>${r.comfy.stops_in_s != null ? ` <small>(stops in about ${Math.ceil(r.comfy.stops_in_s / 60)} min if unused)</small>` : ""}</div>${r.vram.total_gb ? `<div>Video memory: <b>${r.vram.used_gb} / ${r.vram.total_gb} GB</b> used</div>` : ""}`;
-    } catch (e) { $("rtStatus").textContent = "Could not read the status."; }
+    } catch (e) { if ($("rtStatus")) $("rtStatus").textContent = "Could not read the status."; }
   };
   $("rtRefresh").onclick = rtRefresh; rtRefresh();
   $("rtFree").onclick = async (e) => {
@@ -1103,7 +1119,7 @@ async function showSettings(tab = "AI") {
     Object.assign(config, themeDraft);
     config.budget_daily = +$("sBudD").value || 0; config.budget_monthly = +$("sBudM").value || 0; config.budget_action = $("sBudAct").value;
     config.backup_auto_days = +$("bkDays").value || 0; config.backup_keep = +$("bkKeep").value || 5; config.backup_dir = $("bkDir").value.trim();
-    config.sidebar_default_mode = $("sbDefault").value;
+    config.sidebar_default_mode = $("sbDefault").value; { const t = appTabs.get(); config.sidebar_tabs = sameTabs(t, defaultTabs()) ? null : t; }
     config.default_art_direction = styleBox.get();   // new stories start with it
     config.local_mode = $("sLocal").checked; config.rt_text = $("sRtText").checked; config.local_layout = $("sLayout").value; config.memory_pick = $("sMemPick").value;
     config.avatar_library = $("sAvLib").checked;

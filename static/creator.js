@@ -19,7 +19,7 @@ async function showStoryForm(s) {
     title: s ? s.title : "", subtitle: s ? s.subtitle || "" : "", description: s ? s.description || "" : "", base_prompt: s ? s.base_prompt : "",
     prologue: s ? s.prologue || "" : "", opening: s ? s.opening || "" : "", opening_in_context: !s || s.opening_in_context !== false,
     opening_options: s ? [...(s.opening_options || [])] : [], alt_openings: s ? (s.alt_openings || []).map((a) => ({ ...a })) : [], opening_name: s ? s.opening_name || "" : "", endings: s ? (s.endings || []).map((e) => ({ ...e })) : [],
-    sidebar: s ? JSON.parse(JSON.stringify(s.sidebar || {})) : { mode: (config && config.sidebar_default_mode) || "prompt", fields: TRACKER_FIELDS.map((f) => f.id), schema: null, custom: [] },
+    sidebar: s ? JSON.parse(JSON.stringify(s.sidebar || {})) : { mode: (config && config.sidebar_default_mode) || "prompt", fields: TRACKER_FIELDS.filter((f) => !f.legacy).map((f) => f.id), schema: null, custom: [] },
     art: { direction: s && s.art ? s.art.direction || "" : (config.default_art_direction || ""), setting: s && s.art ? s.art.setting || "" : "" },
     ...storyOptions.draft(s), nsfw: false,
     cast: [], cover: null, intro: [], backdrop: null, models: null,
@@ -80,7 +80,7 @@ async function showStoryForm(s) {
       <div class="actions left"><button id="optAdd">＋ Add an option</button>${aiBtn("aiOpts", "Suggest first moves")}<span class="hint" id="startNote"></span></div>`,
     "Trackers & endings": () => `<h3>Suggested side panel</h3>${storyOptions.state(D)}<div class="hint">What the side panel tracks for this story. Players can change it under 📝 Story → ⚙ Story settings.</div>
       <div class="field"><select id="sfMode"><option value="prompt">Whatever the story prompt's own status panel provides</option><option value="player">These fields</option><option value="ai">Fields the AI decides</option></select></div>
-      <div id="sfFields" class="hidden">${[["scene", "Scene"], ["me", "You"], ["chars", "Characters"]].map(([g, t]) => `<div class="sbgroup"><b>${t}</b>${TRACKER_FIELDS.filter((f) => f.id.startsWith(g + ".")).map((f) => `<label class="chk"><input type="checkbox" data-f="${f.id}" ${(D.sidebar.fields || []).includes(f.id) ? "checked" : ""}> ${esc(f.label)}</label>`).join("")}</div>`).join("")}</div>
+      <div id="sfFields" class="hidden">${fieldTicksHtml(D.sidebar.fields || [])}</div>
       <div id="sfCustom" class="hidden"></div>
       <div id="sfAi" class="hidden">${D.sidebar.schema && D.sidebar.schema.length ? `<ul class="sbl">${D.sidebar.schema.map((f) => `<li><b>${esc(f.label)}</b> <small>${esc(f.id)} · ${esc(f.kind)}</small></li>`).join("")}</ul>` : '<div class="hint">Nothing chosen yet.</div>'}${aiBtn("aiTrack", "Let the AI suggest trackers from the prompt")}<span class="hint" id="trackNote"></span></div>
       <h3>Art style <small class="muted">(optional)</small></h3>

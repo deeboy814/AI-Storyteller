@@ -18,15 +18,16 @@ DEFAULT_FIELDS = [
     {"id": "scene.time", "label": "Time", "kind": "text"},
     {"id": "scene.place", "label": "Place", "kind": "text"},
     {"id": "scene.situation", "label": "Situation", "kind": "text"},
-    {"id": "me.status", "label": "Your status", "kind": "status"},
-    {"id": "me.alignment", "label": "Alignment", "kind": "text"},
-    {"id": "me.bonds", "label": "Your bonds", "kind": "text"},
-    {"id": "me.stats", "label": "Stats (food, items…)", "kind": "text"},
-    {"id": "chars.status", "label": "Status", "kind": "status"},
-    {"id": "chars.affection", "label": "Affection", "kind": "slider", "min": -50, "max": 200},
-    {"id": "chars.bonds", "label": "Bonds", "kind": "text"},
-    {"id": "chars.location", "label": "Location", "kind": "text"},
-    {"id": "chars.thought", "label": "Thought", "kind": "text"},
+    # "legacy": offered only by a story that already uses them (ticked, or filled in by the story prompt's own status panel or state block)
+    {"id": "me.status", "label": "Your status", "kind": "status", "legacy": True},
+    {"id": "me.alignment", "label": "Alignment", "kind": "text", "legacy": True},
+    {"id": "me.bonds", "label": "Your bonds", "kind": "text", "legacy": True},
+    {"id": "me.stats", "label": "Stats (food, items…)", "kind": "text", "legacy": True},
+    {"id": "chars.status", "label": "Status", "kind": "status", "legacy": True},
+    {"id": "chars.affection", "label": "Affection", "kind": "slider", "min": -50, "max": 200, "legacy": True},
+    {"id": "chars.bonds", "label": "Bonds", "kind": "text", "legacy": True},
+    {"id": "chars.location", "label": "Location", "kind": "text", "legacy": True},
+    {"id": "chars.thought", "label": "Thought", "kind": "text", "legacy": True},
 ]
 SECTIONS = ("scene", "me", "chars")
 FIELD_ID = re.compile(r"^(scene|me|chars)\.[a-z][a-z0-9_]{0,23}$")
@@ -37,7 +38,35 @@ def blank() -> dict:
 
 
 def default_sidebar() -> dict:
-    return {"mode": "prompt", "fields": [f["id"] for f in DEFAULT_FIELDS], "schema": None, "custom": []}
+    return {"mode": "prompt", "fields": [f["id"] for f in DEFAULT_FIELDS if not f.get("legacy")], "schema": None, "custom": []}
+
+
+# ---------------- the tabs of the side panel ----------------
+# A layout is a list of tabs in the order they are shown: {"id", "name" ("" = its usual name), "on", "show": [...]}. "show" holds blocks (everything of that sort, also trackers
+# added later) and single trackers ("f:me.gold"). Five tabs are built in; the player's own have an id that starts with own_ and may carry a "text". No layout = the usual tabs.
+# The layout only decides what the player sees: the narrator and the trackers never depend on it. (Drawn by static/paneltabs.js, which has the same lists.)
+PANEL_TABS = ("status", "rel", "cast", "items", "quests")
+TAB_BLOCKS = ("you", "clock", "scene", "stats", "rel", "cast", "sheets", "inventory", "items", "quests", "journal")
+_OWN_TAB = re.compile(r"^own_[a-z0-9]{1,16}$")
+
+
+def clean_tabs(raw) -> list[dict] | None:
+    """A tab layout made safe, or None when there is none. Built-in tabs that are missing are added switched off."""
+    out, seen = [], set()
+    for t in raw if isinstance(raw, list) else []:
+        tid = t.get("id") if isinstance(t, dict) else None
+        if not isinstance(tid, str) or tid in seen or not (tid in PANEL_TABS or _OWN_TAB.match(tid)) or len(out) >= 20:
+            continue
+        seen.add(tid)
+        own = tid not in PANEL_TABS
+        show = [k for k in (t.get("show") if isinstance(t.get("show"), list) else []) if isinstance(k, str) and (k in TAB_BLOCKS or (k.startswith("f:") and FIELD_ID.match(k[2:])))]
+        d = {"id": tid, "name": re.sub(r"\s+", " ", str(t.get("name") or "")).strip()[:24] or ("My tab" if own else ""), "on": t.get("on") is not False, "show": list(dict.fromkeys(show))[:80]}
+        if own and str(t.get("text") or "").strip():
+            d["text"] = str(t["text"]).strip()[:2000]
+        out.append(d)
+    if not out:
+        return None
+    return out + [{"id": x, "name": "", "on": False, "show": []} for x in PANEL_TABS if x not in seen]
 
 
 def effective_mode(sb: dict) -> str:
@@ -47,13 +76,19 @@ def effective_mode(sb: dict) -> str:
     return "player" if mode == "prompt" and (sb or {}).get("custom") else mode
 
 
+def _has_value(story: dict, fid: str) -> bool:
+    tr, (sec, k) = story.get("tracker") or {}, fid.split(".", 1)
+    rows = (tr.get("chars") or {}).values() if sec == "chars" else [tr.get(sec) or {}]
+    return any(r.get(k) not in (None, "") for r in rows)
+
+
 def active_fields(story: dict) -> list[dict]:
     sb = story.get("sidebar") or default_sidebar()
     if sb["mode"] == "ai" and sb.get("schema"):
         return sb["schema"]
     if effective_mode(sb) == "player":
         return [f for f in DEFAULT_FIELDS if f["id"] in (sb.get("fields") or [])] + list(sb.get("custom") or [])
-    return DEFAULT_FIELDS
+    return [f for f in DEFAULT_FIELDS if not f.get("legacy") or _has_value(story, f["id"])]
 
 
 def custom_fields(story: dict) -> list[dict]:
@@ -149,7 +184,7 @@ def read_labeled(fields: list[dict], text: str) -> tuple[dict, list[dict]]:
             rest.append(f)
             continue
         m = None
-        for m in re.finditer(r"(?:^|\n|\s{2,}|\|)\s*" + re.escape(f["label"]) + r"\s*[:=]\s*([^\n|]+?)(?=\s{2,}|\s*\||\n|$)", text, re.IGNORECASE):
+        for m in re.finditer(r"(?:^|\n|\]|\s{2,}|\|)\s*" + re.escape(f["label"]) + r"\s*[:=]\s*([^\n|]+?)(?=\s{2,}|\s*\||\n|$)", text, re.IGNORECASE):
             pass       # the last one in the reply (the status line is at the end)
         v = m.group(1).strip() if m else ""
         if v and coerce(f, v) is not None:
@@ -1015,7 +1050,7 @@ def _clock_note(story: dict) -> str:
 
 
 # ---------------- quest deadlines ("Deadline: Day 9") read from the quest notification, checked against the Day tracker ----------------
-_QUEST_LINE = re.compile(r"^[ \t>*_]*\[(?:(?:SYSTEM[ _-]*)?NOTIFICATION|QUEST)\][ \t*_]*(?:quest[ \t]*)?(started|updated|new|given|completed|failed)[ \t]*[:\-]?[ \t]*(.+?)[ \t*_]*$", re.IGNORECASE | re.MULTILINE)
+_QUEST_LINE = re.compile(r"^[ \t>*_`]*\[(?:(?:SYSTEM[ _-]*)?NOTIFICATION|QUEST)\][ \t*_`]*(?:quest[ \t]*)?(started|updated|new|given|completed|failed)[ \t]*[:\-]?[ \t]*(.+?)[ \t*_`]*$", re.IGNORECASE | re.MULTILINE)
 _DEADLINE = re.compile(r"(?:deadline|due|by|before|until)\s*[:\-]?\s*(?:the end of\s+|end of\s+)?day\s*(\d+)", re.IGNORECASE)
 
 
@@ -1049,7 +1084,8 @@ def _current_day(story: dict):
     for f in active_fields(story):
         if f["label"].strip().lower() == "day" and f["id"].split(".")[0] in ("scene", "me"):
             sec, k = f["id"].split(".", 1)
-            return _num(tr.get(sec, {}).get(k))
+            from . import clock
+            return clock.day_number(story)
     return None
 
 
@@ -1085,7 +1121,7 @@ def update_from_reply(story: dict, reply: str, turn: int) -> bool:
     if parsed is None:
         story.setdefault("tracker", blank())["changes"] = []
         return False
-    keep = {f["id"] for f in active_fields(story)}
+    keep = {f["id"] for f in (DEFAULT_FIELDS if effective_mode(sb) == "prompt" else active_fields(story))}      # left to the prompt: whatever its panel prints
     parsed = {"scene": {k: v for k, v in (parsed.get("scene") or {}).items() if f"scene.{k}" in keep},
               "me": {k: v for k, v in (parsed.get("me") or {}).items() if f"me.{k}" in keep or k == "name"},
               "chars": {n: {k: v for k, v in f.items() if f"chars.{k}" in keep} for n, f in (parsed.get("chars") or {}).items()}}

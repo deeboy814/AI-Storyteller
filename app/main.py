@@ -29,7 +29,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import video_templates
-from . import appstatus, backup, layered, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, rules, importer, localai, localrt, picturebin, portrait_import, prompting, providers, savepoints, scrub, store, tracker, usage
+from . import appstatus, backup, layered, localfix, beats, bugreport, characters, charcards, clock, gallery, images, inventory, lore, moods, statsheet, steward, rules, importer, localai, localrt, menus, picturebin, portrait_import, prompting, providers, savepoints, scrub, store, tracker, usage
 
 ROOT = Path(__file__).resolve().parent.parent
 # ---------------- keep-warm: refresh Claude's prompt cache while you're away ----------------
@@ -511,10 +511,13 @@ def _fit_ollama(prov: dict, system, messages: list[dict], cfg: dict, story: dict
         del messages[:2]
         while len(messages) > 1 and messages[0]["role"] != "user":
             dropped.append(messages.pop(0))
-    if bridge and window - size() < floor and len(messages) == 3 and messages[1]["role"] == "assistant":
+    usable = max(floor, min(reserve, 1800))                     # a reply that stops in the middle for want of room is worse than a last reply without its first paragraphs
+    if bridge and window - size() < usable and len(messages) == 3 and messages[1]["role"] == "assistant":
         # Rather than lose the last reply (the narrator would not know what it just wrote), keep its end, where the story now stands.
-        keep = len(messages[1]["content"]) - int((floor - (window - size())) * 3.6) - 200
-        if keep >= 500:
+        keep = len(messages[1]["content"]) - int((usable - (window - size())) * 3.6) - 200
+        if window - size() >= floor:
+            keep = max(keep, 1800)
+        if keep >= 500 and keep < len(messages[1]["content"]):
             messages[1] = {**messages[1], "content": layered.shorten_reply(messages[1]["content"], keep)}
     if window - size() < floor and len(messages) > 1:
         dropped += messages[:-1]
@@ -688,6 +691,7 @@ COMMANDS["ooc"] = ("💬 Out of character",
     "Writing mode: OUT OF CHARACTER for this reply. The player's message is addressed to you as the author and game master, not to anyone in the story. Answer it directly and briefly, "
     "out of character (rules, plans, clarifications, options). Write no story narration: no time passes, nothing new happens in the story, and no tracker or side-panel value changes. "
     "End by saying the story carries on from where it stopped when they send their next move.")
+COMMANDS[menus.MENU] = ("📋 Menu command", "")      # local play only, set by the server: the narrator prints a list (menus.py writes the request)
 FIGHT_NO_ACT = " Do NOT control the player's character: do not dictate their actions, thoughts, dialogue or decisions; leave their reactions and choices entirely to the player."
 FIGHT_ACT = (" You may also act for the player's character in this fight: choose fitting actions in keeping with their abilities, personality and the established rules, "
              "but never make irreversible story decisions for them (a death, a surrender, a betrayal).")
@@ -697,7 +701,7 @@ def _command_note(story: dict, cmds: list[str], opts: dict) -> str:
     """The (OOC: ...) text for the story commands sent with a move."""
     out = []
     for c in dict.fromkeys(cmds or []):
-        if c not in COMMANDS:
+        if c not in COMMANDS or c == menus.MENU:
             continue
         if c == "adult" and not story.get("nsfw"):
             raise HTTPException(400, "Adult content is switched off for this story (📝 Story → ⚙ Story settings → Content).")
@@ -885,6 +889,7 @@ def put_config(new: dict, request: Request):
         if not p.get("api_key"):
             p["api_key"] = old_img_keys.get(p["id"], "")
         p.pop("has_key", None)
+    new["sidebar_tabs"] = tracker.clean_tabs(new.get("sidebar_tabs", old.get("sidebar_tabs")))
     store.save_config(new)
     return store.public_config(store.load_config())
 
@@ -1050,7 +1055,7 @@ def _clean_models(body: ModelsIn) -> dict:
 async def model_options(refresh: bool = False):
     """Everything the AI chooser needs: this computer's hardware, what each provider offers, recommendations, and the saved defaults."""
     from . import catalog, hardware
-    if refresh or not _hw:
+    if refresh or not _hw.get("gpus") or _hw.get("driver_stale"):      # a card that was not found, or a driver waiting for a restart, is looked at again
         _hw.clear()
         _hw.update(hardware.detect(store.DATA))
     cfg = store.load_config()
@@ -8277,6 +8282,17 @@ async def turn(sid: str, body: TurnIn):
             if blocked:
                 yield _sse({"t": "error", "v": blocked})
                 return
+            asked_menu = menus.find(story, text, body.frame) if _layered_on(cfg, prov, story) and not body.roll and not body.note.strip() and not set(body.cmds or []) - {menus.MENU, "adult"} else None
+            if asked_menu and asked_menu["kind"]:          # "Quests", "Status"...: a list the app keeps is shown at once; the story does not move and nothing is saved
+                busy = _tracker_tasks.get(sid)
+                if busy and not busy.done():
+                    await asyncio.wait({busy}, timeout=20)         # the last reply is still being read into the side panel
+                shown = menus.answer(_story(sid), asked_menu)
+                if shown:
+                    yield _sse({"t": "menu", "v": shown})
+                    return
+            if asked_menu and not asked_menu["own"]:       # a word like "map" in a story that has no such list or command is an ordinary move
+                asked_menu = None
             if _layered_on(cfg, prov, story) and cfg.get("ctx_auto", True) and not localai.facts(model).get("window"):
                 _measure_window(cfg, prov, model)      # normally started when the story was opened (runtime_select); without it a long story prompt would not fit
             timing = _measuring.get(model)
@@ -8319,6 +8335,8 @@ async def turn(sid: str, body: TurnIn):
             prompting.pics_snap_sync(story, free=story.get("summary_upto", 0) != upto_was or cold)
             if story.get("undone"):
                 _drop_undone(story)
+            if tracker.points_field(story) and not any(t["role"] == "assistant" for t in story["turns"]):      # the sheet's stats and free points, also when the Assign points window was never opened
+                tracker.seed_from_text(story, " ".join(str(v) for v in (story.get("avatar") or {}).values()))
             before = prompting.snapshot(story)
             cast_before = [c["slug"] for c in story.get("cast", [])]
             pend = story.get("retry_pending")
@@ -8327,10 +8345,12 @@ async def turn(sid: str, body: TurnIn):
                 for im in [i for a in pend.get("attempts", []) for i in a.get("images", [])]:
                     _delete_image_file(im.get("url", ""))
                 pend = None
-            cmds = [c for c in dict.fromkeys(body.cmds or []) if c in COMMANDS][:3]
-            cmd_note = _command_note(story, cmds, body.cmd_opts)
+            cmds = [menus.MENU] if asked_menu else [c for c in dict.fromkeys(body.cmds or []) if c in COMMANDS and c != menus.MENU][:3]
+            quiet = _layered_on(cfg, prov, story) and bool({menus.MENU, "ooc"} & set(cmds))        # nothing happens in the story: no time passes and no value changes
+            cmd_note = menus.note(story, text) if asked_menu else _command_note(story, cmds, body.cmd_opts)
             tr_ = story.setdefault("tracker", tracker.blank())
-            pend_pts = tr_.pop("_spent", [])               # points the player spent since the last move: the narrator is told the final numbers
+            points_note = steward.spend_from_move(story, text) if _layered_on(cfg, prov, story) and not quiet else ""      # "I put my points into Reflexes": the app does the sum
+            pend_pts = [] if quiet else tr_.pop("_spent", [])      # points the player spent since the last move: the narrator is told the final numbers (with the next real move)
             tr_.pop("_lock", None)
             if pend_pts and (pf_ := tracker.points_field(story)):
                 psec_, pk_ = pf_["id"].split(".", 1)
@@ -8341,7 +8361,7 @@ async def turn(sid: str, body: TurnIn):
             roll = _clean_roll(body.roll) if body.roll else (rules.auto_roll(story, text) if (rules.dice_mode(story) == "auto" and not cmds and frame != "story") else None)      # narration is not an attempt, so nothing is rolled for it
             story["turns"].append({"role": "user", "text": text, "ts": time.time(), **({"frame": frame} if frame else {}), **({"cmds": cmds, "cmd_opts": {"act_for_me": bool((body.cmd_opts or {}).get("act_for_me"))}} if cmds else {}),
                                    **({"pts": pend_pts} if pend_pts else {}), **({"roll": roll} if roll else {})})
-            beats_note = beats.prepare(story, beats.moves(story))       # story beats that are due (hidden from the player; sent with this request only)
+            beats_note = "" if quiet else beats.prepare(story, beats.moves(story))       # story beats that are due (hidden from the player; sent with this request only); a menu command uses none up
             day_locked, day_snap = bool(beats.active_locks(story)), beats.snapshot_day(story)
             beats_note = "\n\n".join(x for x in (beats_note, beats.lock_note(story)) if x)
             _beats_persist(sid, story)
@@ -8353,7 +8373,7 @@ async def turn(sid: str, body: TurnIn):
                 cfg.update(bigger)
                 if grew:
                     yield _sse({"t": "note", "v": f"This story's instructions are too long for this model's fast context size, so it is read with a bigger one ({cfg['num_ctx']:,} tokens). Replies are slower; a shorter story prompt or a smaller cast brings the speed back."})
-                notes = "\n\n".join(x for x in (_hidden_notes(story, beats_note, pend_pts, roll, with_lore=False), cmd_note, rewrite.replace("the message above", "the player's move below")) if x)
+                notes = "\n\n".join(x for x in (points_note, _hidden_notes(story, beats_note, pend_pts, roll, with_lore=False), cmd_note, rewrite.replace("the message above", "the player's move below")) if x)
                 system, messages = await _layered_request(story, cfg, prov, model, notes)
                 usage.set_ctx(sid, "story narration")
             else:
@@ -8379,7 +8399,7 @@ async def turn(sid: str, body: TurnIn):
             guess = _est_tokens(providers.system_text(system)) + sum(_est_tokens(m["content"]) for m in messages)
             # A small local model sometimes writes an earlier reply out again. Its first words are held back until they are known to be new; a copy is stopped
             # and written once more with a note. (Online services are streamed as they come.)
-            before_now = localfix.earlier_replies(story) if _layered_on(cfg, prov, story) else []
+            before_now = localfix.earlier_replies(story) if _layered_on(cfg, prov, story) and not quiet else []        # the same list twice is no copy
             if _layered_on(cfg, prov, story) and layered.length_target(story):          # a runaway reply is stopped at three times its length
                 fit["max_tokens"] = min(fit["max_tokens"], max(900, 2 * layered.reply_tokens(story)))
             for go in (0, 1):
@@ -8419,9 +8439,11 @@ async def turn(sid: str, body: TurnIn):
                 full, did = localfix.trim_unfinished(full)
                 if did:
                     cut_note = "The reply hit the length limit, so its unfinished last sentence was removed. Raise Longest reply in 📝 Story → ⚙ Story settings if replies are being cut often."
-            if use.get("cut") and fit["limited"]:
+            if use.get("cut") and fit["limited"] and not (cut_note and localfix.story_words(full) >= 500):       # a long reply that ends on a whole sentence needs no warning
                 cut_note = (f"The reply used all the room left in this model's window (about {fit['max_tokens']:,} tokens), so it stops early. A bigger Context size (⚙ Settings → Local models) leaves more room."
                             + (" Its unfinished last sentence was removed." if cut_note else ""))
+            elif fit["limited"]:
+                cut_note = ""
             if cut_note:
                 yield _sse({"t": "note", "v": cut_note})
             if use.get("truncated"):
@@ -8448,23 +8470,39 @@ async def turn(sid: str, body: TurnIn):
                 narration = localfix.quote_status(localfix.drop_heading(narration), story)
             if before_now:
                 narration, _again = localfix.drop_repeats(narration, before_now)       # sentences taken over from earlier replies
-            if story.get("app_status"):
-                narration = await _draw_status(story, cfg, text, narration)   # the app writes the status line (the narrator was told to leave it out)
-            if _layered_on(cfg, prov, story) and not use.get("cut") and (asked := layered.asked_length(story, cfg)):
-                localai.note_length(model, asked[0], localfix.story_words(narration))
+            if quiet:
+                narration = steward.fix_scraps(narration) or narration
+            elif _layered_on(cfg, prov, story):
+                narration = steward.fix_reply(story, narration)               # date line, clock times, quest lines and hidden numbers follow the app's own books
+            if story.get("app_status") and not quiet:
+                by_app = steward.draw_status(story, narration) if _layered_on(cfg, prov, story) else None      # all numbers the app keeps itself: no helper call
+                narration = by_app or await _draw_status(story, cfg, text, narration)   # the app writes the status line (the narrator was told to leave it out)
+            if _layered_on(cfg, prov, story) and not quiet:
+                narration = steward.fix_books(story, narration)
+            if _layered_on(cfg, prov, story) and not quiet and (asked := layered.asked_length(story, cfg)):
+                wrote = localfix.story_words(narration)
+                if not use.get("cut") or wrote > asked[0] * float(cfg.get("_obeys") or 1):       # a reply that ran out of room says at least: it writes this much
+                    localai.note_length(model, asked[0], wrote)
             narration = tracker.enforce_xp_text(story, narration)         # XP is a running total: a printed total that went down is put right
             narration = tracker.enforce_edits_text(story, narration)      # a value the player edited by hand is not printed back at its old number
             narration = tracker.enforce_text(story, narration)            # after points were spent: the printed stat and points numbers show the spend, so they are not copied back stale
             story["turns"].append(
                 {"role": "assistant", "text": narration, "ts": time.time(), "model": f"{prov['id']}/{model}", "before": before, "cast_before": cast_before,
-                 "usage": use, **({"tidied": tidy_notes, "untidied": untidied} if tidy_notes else {}), **({"scene": scene} if scene else {}), **({"attempts": pend["attempts"], "attempt_no": 1 + max(a.get("attempt_no", 0) for a in pend["attempts"])} if pend else {})}
+                 "usage": use, **({"quiet": True} if quiet else {}), **({"tidied": tidy_notes, "untidied": untidied} if tidy_notes else {}), **({"scene": scene} if scene else {}), **({"attempts": pend["attempts"], "attempt_no": 1 + max(a.get("attempt_no", 0) for a in pend["attempts"])} if pend else {})}
             )
             story.pop("retry_pending", None)
+            if quiet:
+                upd, hidden_patch = {}, {}
+            if upd.get("_items") and _layered_on(cfg, prov, story):
+                upd["_items"] = steward.check_items(story, upd["_items"], text, narration)       # seen is not taken, and what is carried is not gained again
             prompting.apply_state(story, upd)
             if any(hidden_patch.values()):
                 tracker.apply_patch(story, hidden_patch, len(story["turns"]) // 2)
-            got_panel = tracker.update_from_reply(story, narration, len(story["turns"]) // 2)
-            clock.advance(story, len(story["turns"]) // 2)        # the world clock moves on (a no-op when it is off, or already moved by the panel update)
+            got_panel = tracker.update_from_reply(story, narration, len(story["turns"]) // 2) if not quiet else True
+            if not quiet:
+                clock.advance(story, len(story["turns"]) // 2)    # the world clock moves on (a no-op when it is off, or already moved by the panel update)
+            if _layered_on(cfg, prov, story) and not quiet:
+                steward.keep_time(story, text, before.get("tracker"), narration)      # "I sleep until dawn" is dawn, and past midnight it is the next day
             lock_msg = beats.enforce_locks(story, day_snap, day_locked)
             story.setdefault("tracker", tracker.blank()).pop("_daylock", None)
             if day_locked:
@@ -8472,16 +8510,17 @@ async def turn(sid: str, body: TurnIn):
             if lock_msg:
                 yield _sse({"t": "note", "v": lock_msg})
             saved = _save_turn(story)
-            _after_reply_free(saved)
-            _maybe_track_with_ai(saved, len(saved["turns"]) - 1, got_panel)
+            if not quiet:
+                _after_reply_free(saved)
+                _maybe_track_with_ai(saved, len(saved["turns"]) - 1, got_panel)
             _start_auto_backdrop(saved["id"])
             _start_now(saved["id"])
             if (len(saved["turns"]) // 2) % 5 == 0:
                 store.snapshot_story(saved["id"], "every 5 turns")
-            ev_task = asyncio.create_task(_events_after_turn(saved["id"], len(saved["turns"]) - 1, saved["turns"][-1].get("ts")))
+            ev_task = None if quiet else asyncio.create_task(_events_after_turn(saved["id"], len(saved["turns"]) - 1, saved["turns"][-1].get("ts")))
             if _layered_on(cfg, prov, story) and rprov.get("type") == "ollama":
                 _memory_tasks[sid] = asyncio.create_task(_memory_after_turn(sid, ev_task))
-            if saved.get("rule_check"):
+            if saved.get("rule_check") and not quiet:
                 _check_tasks[saved["id"]] = asyncio.create_task(_rule_check(saved["id"], len(saved["turns"]) - 1, saved["turns"][-1].get("ts")))
             asyncio.create_task(_after_turn_chars(saved["id"]))
             asyncio.create_task(_fill_blank_species(saved["id"]))
@@ -8825,6 +8864,8 @@ def _pack_sidebar(meta: dict) -> dict | None:
     sb = store.STORY_DEFAULTS["sidebar"] | {k: meta["sidebar"][k] for k in ("mode", "fields") if k in meta["sidebar"]}
     sb["schema"] = tracker.clean_schema(meta["sidebar"].get("schema")) or None
     sb["custom"] = tracker.clean_custom(meta["sidebar"].get("custom"))
+    if tabs := tracker.clean_tabs(meta["sidebar"].get("tabs")):
+        sb["tabs"] = tabs
     return sb
 
 
@@ -9000,7 +9041,8 @@ async def update_from_pack(sid: str, request: Request, parts: str = "text,tracke
             s["clock"] = {**(s.get("clock") or {}), **{k: meta["clock"][k] for k in ("mode", "start", "minutes", "weekdays", "start_day") if k in meta["clock"]}}
             changed.append("world clock")
     if "trackers" in want and (sb := _pack_sidebar(meta)):
-        s["sidebar"] = {**(s.get("sidebar") or {}), **sb}
+        mine = (s.get("sidebar") or {}).get("tabs")
+        s["sidebar"] = {**(s.get("sidebar") or {}), **sb, **({"tabs": mine} if mine else {})}      # tabs the player arranged stay
         tracker.seed_starts(s)                         # starting values for trackers the game did not have
         changed.append(f"{len(sb['custom'])} trackers")
     if "trackers" in want and _pack_leveling(meta, s, notes):      # a package without "leveling" leaves the game's own scale alone
@@ -11934,6 +11976,17 @@ async def _track_with_ai(sid: str, idx: int, custom_only: bool = False) -> None:
         move = prompting.move_text(s["turns"][idx - 1]) if idx >= 1 and s["turns"][idx - 1]["role"] == "user" else ""
         reply = _for_tracker(s["turns"][idx]["text"], 12000)
         free, fields = tracker.read_labeled(fields, reply)     # values the narrator already prints as "Label: value" need no AI call
+        spent, mine = set(), set()
+        if lock := (s.get("tracker") or {}).get("_lock"):      # points just spent are in the numbers already: a helper that reads "my senses sharpen" would add them a second time
+            spent = {*(lock.get("stats") or {}), (tracker.points_field(s) or {}).get("id")}
+            fields = [f for f in fields if f["id"] not in spent]
+        by_rule = prov.get("type") == "ollama"
+        quests = steward.read_quests(s, reply) if by_rule else None        # the quest lines say it all: nothing to ask
+        if quests:
+            fields = [f for f in fields if f["id"] != quests[0]]
+        if by_rule:
+            mine = steward.own_fields(s, move, reply)
+            fields = [f for f in fields if f["id"] not in mine]
         patch = {}
         if fields:
             user = (f"TRACKED FIELDS:\n{tracker.field_lines(fields)}\n\nCURRENT PANEL:\n{json.dumps(tracker.visible(s), ensure_ascii=False)}\n\n"
@@ -11946,11 +11999,20 @@ async def _track_with_ai(sid: str, idx: int, custom_only: bool = False) -> None:
                                            num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
             patch = _json_in(out)
         patch = tracker.drop_empty(patch) if isinstance(patch, dict) else {}
+        for fid in spent | mine:                               # a helper sometimes answers for values it was not asked about
+            sec, _, k = str(fid or "").partition(".")
+            if isinstance(patch.get(sec), dict):
+                patch[sec].pop(k, None)
         for sec in ("scene", "me"):
             if free.get(sec):
                 patch[sec] = {**(patch.get(sec) or {}), **free[sec]}
         fresh = _story(sid)
         tracker.check_quests(fresh, patch, reply)          # a quest the helper marks done that the reply never finished stays open (and its XP is not given)
+        if quests:                                         # read from the printed quest lines themselves
+            sec, k = quests[0].split(".", 1)
+            patch[sec] = {**(patch.get(sec) or {}), k: quests[1]}
+        if by_rule and isinstance(patch, dict):
+            steward.short_place(fresh, patch)
         bad: list = []
         first = tracker.apply_patch(fresh, patch if isinstance(patch, dict) else {}, idx // 2 + 1, bad)
         if bad:        # a value didn't fit its tracker: ask the helper AI once for a corrected one
@@ -11960,6 +12022,9 @@ async def _track_with_ai(sid: str, idx: int, custom_only: bool = False) -> None:
                 fresh["tracker"]["changes"] = first + extra
             except Exception:
                 pass
+        if by_rule:
+            steward.seed_chars(fresh)
+            steward.drift_needs(fresh, move, (s["turns"][idx].get("before") or {}).get("tracker"))
         dl = (fresh.get("tracker") or {}).get("_daylock")
         if dl and dl.get("turn") == idx // 2 + 1:
             beats.enforce_locks(fresh, dl.get("snap"), True)
@@ -12013,8 +12078,8 @@ async def _ledger_local(sid: str, idx: int) -> None:
             return
         has = "; ".join(inventory.line(i) for i in inventory.get(s)["items"]) or "nothing"
         out = await providers.complete(prov, model, LEDGER_SYSTEM, [{"role": "user", "content": f"THE CHARACTER HAD: {has}" + (f"; {purse['label']}: {now.get(k)}" if purse else "")
-                                                                     + f"\n\nPLAYER'S MOVE:\n{move[:800]}\n\nNARRATOR'S REPLY:\n{text[:9000]}"}],
-                                       temperature=0.0, max_tokens=400, num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
+                                                                     + f"\n\nPLAYER'S MOVE:\n{move[:800]}\n\nNARRATOR'S REPLY:\n{text[:9000]}" + steward.ledger_note(move)}],
+                                       temperature=0.0, max_tokens=800 if steward.ledger_note(move) else 400, num_ctx=cfg["num_ctx"], **{**_extras(cfg), "thinking": False})
         j = _json_in(out)
         if not isinstance(j, dict):
             return
@@ -12024,14 +12089,16 @@ async def _ledger_local(sid: str, idx: int) -> None:
         changed = False
         if inv_on:
             ops = []
-            for it in (j.get("items") if isinstance(j.get("items"), list) else [])[:6]:
+            for it in (j.get("items") if isinstance(j.get("items"), list) else [])[:12 if steward.ledger_note(move) else 6]:
                 name, n = " ".join(str((it or {}).get("name") or "").split()) if isinstance(it, dict) else "", tracker._num((it or {}).get("n")) if isinstance(it, dict) else None
-                if not name or not n or _MONEY.search(name):
+                if not name or not n or _MONEY.search(name) or (n > 0 and steward.vague_item(name)):
                     continue
                 have = inventory.find(inventory.get(fresh)["items"], name)
                 words = [w for w in re.findall(r"[a-z]{4,}", name.lower())]
                 if (n > 0 and have) or (n < 0 and not have) or (words and not any(w in (move + " " + text).lower() for w in words)):
                     continue                 # already on the list, never had, or not in the text at all
+                if n < 0 and not steward.lost(name, move, text):
+                    continue                 # nothing in the reply gives it away or uses it up
                 ops.append({"op": "add" if n > 0 else "remove", "n": int(abs(n)) or 1, "name": name[:60], "effect": str(it.get("use") or "")[:160]})
             if ops:
                 inventory.apply(fresh, ops, len(fresh.get("turns") or []))
@@ -12168,6 +12235,23 @@ def put_quest_deadline(sid: str, body: QuestDeadlineIn):
         tr.pop("_deadlines", None)
     store.save_story(s)
     return {"tracker": s["tracker"]}
+
+
+class SidebarTabsIn(BaseModel):
+    tabs: list[dict] | None = None        # None = the same tabs as the app
+
+
+@app.put("/api/stories/{sid}/sidebar/tabs")
+def put_sidebar_tabs(sid: str, body: SidebarTabsIn):
+    """Which tabs this story's side panel has and what each shows. Only the look: trackers and their values stay as they are."""
+    s = _story(sid)
+    sb, tabs = s.setdefault("sidebar", tracker.default_sidebar()), tracker.clean_tabs(body.tabs)
+    if tabs:
+        sb["tabs"] = tabs
+    else:
+        sb.pop("tabs", None)
+    store.save_story(s)
+    return {"sidebar": sb}
 
 
 class SidebarIn(BaseModel):
@@ -12542,9 +12626,11 @@ async def _discover_trackers(s: dict, cfg: dict, shown: str) -> int:
     merged = tracker.clean_custom(old + [f for f in new if isinstance(f, dict)][:10], old)
     added = len(merged) - len(old)
     if added > 0:
+        if sb.get("mode") == "prompt" and not old:      # from here on the ticked fields count: tick what the save's own panel already filled in
+            sb["fields"] = [f["id"] for f in tracker.active_fields(s)]
         sb["custom"] = merged
         if not sb.get("fields"):
-            sb["fields"] = [f["id"] for f in tracker.DEFAULT_FIELDS]
+            sb["fields"] = tracker.default_sidebar()["fields"]
     return max(added, 0)
 
 
@@ -14009,6 +14095,11 @@ def restart_story(sid: str, body: RestartIn):
         if cut != new.get("base_prompt", ""):
             new["base_prompt"], trimmed = cut.rstrip() + "\n", True
     new.update(turns=[], state={}, summary="", summary_upto=0, suggestions=[], pinned_facts=[], reply_options={}, now={}, tracker=tracker.blank())
+    start = (first or {}).get("before") or {}          # what the character carried, and their stat sheets, before the first reply
+    if isinstance(start.get("inventory"), dict):
+        new["inventory"] = {k: v for k, v in json.loads(json.dumps(start["inventory"])).items() if k not in ("last", "problems")}
+    if isinstance(start.get("statsheets"), dict):
+        new["statsheets"] = json.loads(json.dumps(start["statsheets"]))
     tracker.seed_starts(new)          # the side panel starts from the story's own starting values (stat points, stats, money...), as a new game does
     tracker.derive_levels(new)
     for k in ("retry_pending", "undone", "target_ending", "cache_why"):

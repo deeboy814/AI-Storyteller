@@ -6,7 +6,11 @@ function activeFields() {
   const sb = (story && story.sidebar) || { mode: "prompt" };
   if (sb.mode === "ai" && sb.schema) return sb.schema;
   if (sb.mode === "player" || (sb.mode === "prompt" && (sb.custom || []).length)) return TRACKER_FIELDS.filter((f) => (sb.fields || []).includes(f.id)).concat(sb.custom || []);
-  return TRACKER_FIELDS;
+  return TRACKER_FIELDS.filter((f) => !f.legacy || hasValue(f));
+}
+function hasValue(f) {   // the story has written something there (older kinds of values show only then, or when they are ticked)
+  const tr = (story && story.tracker) || {}, [sec, k] = f.id.split("."), rows = sec === "chars" ? Object.values(tr.chars || {}) : [tr[sec] || {}];
+  return rows.some((r) => r[k] != null && r[k] !== "");
 }
 const fmtVal = (v) => (v === null || v === undefined ? "(nothing yet)" : Array.isArray(v) ? (v.map((q) => q.name + (q.status && q.status !== "active" ? ` (${q.status})` : "")).join(", ") || "(none)") : STATUS_WORDS[v] || String(v));
 let panelTab = (() => { try { return localStorage.getItem("panelTab") || ""; } catch (e) { return ""; } })();
@@ -51,7 +55,6 @@ function panelSidebarHtml() {
     const fill = v >= 0 && lo < 0 ? `left:${zero}%;width:${pos - zero}%` : v < 0 ? `left:${pos}%;width:${zero - pos}%` : `left:0;width:${pos}%`;
     return `<div class="aff${mark(ch)}"><i class="${v < 0 ? "neg" : ""}" style="${fill}"></i>${lo < 0 ? `<b style="left:${zero}%"></b>` : ""}</div>`;
   };
-  const isItem = (f) => f.kind !== "slider" && /\b(items?|inventory|gear|equipment|loot|bag|belongings|possessions|weapons?|supplies)\b/i.test(f.label || "");
   const kv = (sec, pick = () => true) => F.filter((f) => pick(f) && f.id.startsWith(sec + ".") && f.id !== "me.status" && f.kind !== "quests" && (tr[sec] || {})[f.id.split(".")[1]] != null && tr[sec][f.id.split(".")[1]] !== "")
     .map((f) => {
       const k = f.id.split(".")[1], c = find(sec, null, k), v = tr[sec][k];
@@ -65,33 +68,27 @@ function panelSidebarHtml() {
       const spendBtns = spendIds.has(f.id) ? ` <span class="spendbtns"><button class="spend${pendingOf(f.id) > 0 ? "" : " ghost"}" data-id="${esc(f.id)}" data-n="-1" title="Take back a point you just spent">−</button><button class="spend${pointsNow > 0 && !(pf.spend_cap && Number(v) >= pf.spend_cap) ? "" : " ghost"}" data-id="${esc(f.id)}" data-n="1" title="Spend a point on ${esc(f.label)}">+</button></span>` : "";
       return `<div class="kv${mark(c)}"><small>${esc(f.label)}</small> ${spendIds.has(f.id) || f === pf ? `<span class="ptsnum">${esc(String(v))}</span>` : esc(String(v))}${nxt ? ` <span class="muted">/ ${nxt}</span>` : ""}${f.kind === "number" && f.unit ? " " + esc(f.unit) : ""}${spendBtns}</div>`;
     }).join("");
-  let info = "", rel = "", castH = "", qh = "", qn = 0, artN = 0;
   const clk = tr._clock && Number.isFinite(tr._clock.min) ? tr._clock.min : null;
   const hhmm = (m) => `${String(Math.floor(m / 60) % 24).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
   const wdN = tr._wd && Number.isInteger(tr._wd.i) ? ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"][tr._wd.i % 7] : "";
   const clockPill = clk == null && !wdN ? "" : clk == null ? `<div class="kv clockpill" title="The in-world day of the week, kept by the app. Click to set it."><small>Day</small> <b>${wdN}</b></div>` : `<div class="kv clockpill" title="The in-world time and day, kept by the app. Click to set it."><small>Clock</small> <b>${wdN ? wdN.slice(0, 3) + " " : ""}${hhmm(clk)}</b> <span class="muted">${["night", "dawn", "morning", "midday", "afternoon", "evening"][(() => { const h = clk / 60; return h < 5 || h >= 21 ? 0 : h < 7 ? 1 : h < 11 ? 2 : h < 14 ? 3 : h < 17 ? 4 : 5; })()]}</span></div>`;
-  const scene = clockPill + kv("scene");
   const placeF = F.find((f) => f.id.startsWith("scene.") && /\b(place|location|where)\b/i.test(f.label || "")), placeV = placeF && (tr.scene || {})[placeF.id.split(".")[1]];
   const myName = (tr.me && tr.me.name) || (story.avatar && story.avatar.name) || "You", myPic = story.avatar_image;
-  info += `<div class="youcard"><span class="pav">${myPic ? `<img src="${thumbUrl(myPic, 96)}" alt="">` : esc(myName.charAt(0).toUpperCase())}</span><div class="youtxt"><b>${esc(myName)}</b>${placeV ? `<small>📍 ${esc(String(placeV))}</small>` : ""}</div><button class="youedit" title="Edit your character (Player)">✎</button></div>`;
-  if (scene) info += `<h4>Scene${tr.turn ? ` · turn ${tr.turn}` : ""}</h4>${scene}`;
+  const youCard = `<div class="youcard"><span class="pav">${myPic ? `<img src="${thumbUrl(myPic, 96)}" alt="">` : esc(myName.charAt(0).toUpperCase())}</span><div class="youtxt"><b>${esc(myName)}</b>${placeV ? `<small>📍 ${esc(String(placeV))}</small>` : ""}</div><button class="youedit" title="Edit your character (Player)">✎</button></div>`;
   const pointsBanner = pf && pointsNow > 0 ? `<div class="ptsbanner">⭐ <b>${pointsNow}</b> ${esc(pf.label.toLowerCase())} to spend <button class="ptsopen">Assign…</button></div>` : "";
   const meStatus = byId["me.status"] && tr.me && tr.me.status ? `<div>${chip(tr.me.status, find("me", null, "status"))}</div>` : "";
-  const me = pointsBanner + meStatus + kv("me", (f) => !isItem(f));
-  if (me) info += `<h4>Stats</h4>${me}`;
-  const itemsHtml = (typeof invCardsHtml === "function" ? invCardsHtml() : "") + kv("me", isItem);
+  const needsArt = new Set();     // characters without pictures (marked on the tab that shows the cast)
   const cf = F.filter((f) => f.id.startsWith("chars."));
-  const sheetShown = new Set();   // cast members whose sheet is already in the list
   const names = Object.keys(tr.chars || {}).filter((n) => cf.some((f) => tr.chars[n][f.id.split(".")[1]] != null));
-  if (cf.length && names.length) {
-    const sl = cf.filter((f) => f.kind === "slider"), main = sl[0];
-    const sortKey = main ? main.id.split(".")[1] : null;
-    names.sort((a, b) => (sortKey ? (tr.chars[b][sortKey] ?? -1e9) - (tr.chars[a][sortKey] ?? -1e9) : a.localeCompare(b)));
-    const names2 = names; const build = (n) => {
+  const gauges = cf.filter((f) => f.kind === "slider"), sortKey = gauges[0] ? gauges[0].id.split(".")[1] : null;
+  names.sort((a, b) => (sortKey ? (tr.chars[b][sortKey] ?? -1e9) - (tr.chars[a][sortKey] ?? -1e9) : a.localeCompare(b)));
+  const peopleHtml = (wants, sheets) => {      // one card for each character, with the trackers this tab shows
+    const sl = gauges.filter((f) => wants("rel", f)), sheetShown = new Set();   // cast members whose sheet is already in the list
+    const build = (n) => {
       const c = tr.chars[n], cast = (story.cast || []).find((x) => x.name.toLowerCase().split(" ")[0] === n.toLowerCase().split(" ")[0]);
       const needArt = cast && !Object.keys(cast.moods || {}).length && !(story.art_dismissed || []).some((d) => d.toLowerCase() === cast.name.toLowerCase()) && (story.art || {}).suggest !== false;
-      if (needArt) artN++;
-      const isNew = find("chars", n, "*"), st = cf.find((f) => f.kind === "status"), stv = st && c[st.id.split(".")[1]];
+      if (needArt) needsArt.add(n);
+      const isNew = find("chars", n, "*"), st = cf.find((f) => f.kind === "status" && (wants("cast", f) || wants("rel", f))), stv = st && c[st.id.split(".")[1]];
       const sliders = sl.map((f) => {
         const k = f.id.split(".")[1], v = c[k]; if (v == null) return "";
         const vals = names.map((x) => tr.chars[x][k]).filter((x) => typeof x === "number"), lo = Math.min(f.min ?? 0, ...vals, 0), hi = Math.max(f.max ?? 100, ...vals), span = hi - lo || 1;
@@ -100,58 +97,105 @@ function panelSidebarHtml() {
         return `<div class="row"><small>${esc(f.label)} ${v}${d ? ` <span class="${d > 0 ? "up" : "down"}">${d > 0 ? "+" : ""}${d}</span>` : ""}</small></div><div class="aff${mark(ch)}"><i class="${v < 0 ? "neg" : ""}" style="${fill}"></i><b style="left:${zero}%"></b></div>`;
       }).join("");
       const pairOf = (k, v) => { const low = Object.keys(tr.chars || {}); const hit = low.find((x) => x.toLowerCase() === String(v).toLowerCase()) || low.find((x) => x.toLowerCase().split(" ")[0] === String(v).toLowerCase().split(" ")[0]); const back = hit && String((tr.chars[hit] || {})[k] || "").toLowerCase(); return { name: hit || v, mutual: !!back && (back === n.toLowerCase() || back === n.toLowerCase().split(" ")[0]) }; };
-      const lines = cf.filter((f) => f.kind === "text" || f.kind === "number" || f.kind === "pair" || (f.kind === "status" && f !== st)).map((f) => { const k = f.id.split(".")[1]; if (c[k] == null || c[k] === "") return "";
+      const lines = cf.filter((f) => wants("cast", f)).filter((f) => f.kind === "text" || f.kind === "number" || f.kind === "pair" || (f.kind === "status" && f !== st)).map((f) => { const k = f.id.split(".")[1]; if (c[k] == null || c[k] === "") return "";
         if (f.kind === "pair") { if (/^(none|nobody|no one|n\/a|-)$/i.test(String(c[k]).trim())) return ""; const pr = pairOf(k, c[k]); const ch0 = find("chars", n, k); return `<div class="kv pairrow ${pr.mutual ? "mutual" : "oneside"}${mark(ch0)}" title="${pr.mutual ? "Both chose each other" : "Only " + esc(n) + " has chosen: " + esc(pr.name) + " has not chosen " + esc(n) + " back"}"><small>${esc(f.label)}</small> ${pr.mutual ? "💞" : "↗"} ${esc(pr.name)}${pr.mutual ? "" : " <span class=\"muted\">(not mutual)</span>"}</div>`; } const ch = find("chars", n, k); return `<div class="kv${mark(ch)}"><small>${esc(f.label)}</small> ${esc(String(c[k]))}${f.kind === "number" && f.unit ? " " + esc(f.unit) : ""}</div>`; }).join("");
       const pic = cast && normalUrl(cast) ? `<img src="${thumbUrl(normalUrl(cast), 96)}" alt="">` : esc(n.charAt(0).toUpperCase());
       const head = `<span class="pav sm">${pic}</span>`;
-      const sheetH = sheetBlockHtml(cast); if (sheetH) sheetShown.add(cast.slug);
-      const mk = (body) => `<div class="pchar ${stv === "dead" ? "dead" : ""}"><div class="row">${head}<span class="pname" ${cast ? `data-slug="${esc(cast.slug)}"` : ""}>${esc(n)}${isNew ? ` <span class="newtag" title="First appeared this turn">new</span>` : ""}</span>${needArt ? `<button class="artneed" data-art="${esc(cast.name)}" title="${esc(cast.name)} has no pictures yet. Click to create some.">🎨</button>` : ""}${stv ? chip(stv, find("chars", n, st.id.split(".")[1])) : ""}</div>${body}</div>`;
-      return { rel: sliders ? mk(sliders) : "", cast: lines || sheetH ? mk(lines + sheetH) : "" };
+      const sheetH = sheets ? sheetBlockHtml(cast) : ""; if (sheetH) sheetShown.add(cast.slug);
+      if (!(sliders || lines || sheetH || (stv && wants("", st)))) return "";
+      return `<div class="pchar ${stv === "dead" ? "dead" : ""}"><div class="row">${head}<span class="pname" ${cast ? `data-slug="${esc(cast.slug)}"` : ""}>${esc(n)}${isNew ? ` <span class="newtag" title="First appeared this turn">new</span>` : ""}</span>${needArt ? `<button class="artneed" data-art="${esc(cast.name)}" title="${esc(cast.name)} has no pictures yet. Click to create some.">🎨</button>` : ""}${stv ? chip(stv, find("chars", n, st.id.split(".")[1])) : ""}</div>${sliders}${lines}${sheetH}</div>`;
     };
-    names2.forEach((n) => { const r = build(n); rel += r.rel; castH += r.cast; });
-  }
-  for (const c of (story.statsheets || {}).on ? story.cast || [] : []) {      // characters with a sheet but no row of their own in the tracker
-    if (sheetShown.has(c.slug)) continue;
-    const blk = sheetBlockHtml(c); if (!blk) continue;
-    castH += `<div class="pchar"><div class="row"><span class="pav sm">${normalUrl(c) ? `<img src="${thumbUrl(normalUrl(c), 96)}" alt="">` : esc(c.name.charAt(0).toUpperCase())}</span><span class="pname" data-slug="${esc(c.slug)}">${esc(c.name)}</span></div>${blk}</div>`;
-  }
-  for (const f of F.filter((x) => x.kind === "quests")) {
-    const k = f.id.split(".")[1], list = (tr.me || {})[k]; if (!Array.isArray(list)) continue;
-    const ch = find("me", null, k), before = Array.isArray(ch && ch.b) ? ch.b : [], same = (q) => before.find((x) => x.name === q.name);
-    const act = list.filter((q) => q.status === "active").length; qn += act;
-    qh += `<div class="qhead"><b>${esc(f.label)}</b> <small>${act} active</small></div>` + (list.length ? list.map((q) => {
-      const old = same(q), isNew = ch && !old, changed = ch && old && JSON.stringify(old) !== JSON.stringify(q), done = q.status === "completed", fail = q.status === "failed";
-      const ob = q.objectives || [], dn = ob.filter((o) => o.done).length, open = openQuests.has(q.name) || done;
-      const qk = (x) => String(x).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(), dlr = (tr._deadlines || []).find((d) => qk(d.name) === qk(q.name) || qk(q.name).includes(qk(d.name)) || qk(d.name).includes(qk(q.name)));
-      const dayF = F.find((x) => /^day$/i.test(x.label) && /^(scene|me)\./.test(x.id)), dayRaw = dayF ? String((tr[dayF.id.split(".")[0]] || {})[dayF.id.split(".")[1]] ?? "") : "", dayNow = /\d/.test(dayRaw) ? parseInt(dayRaw.replace(/^\D+/, ""), 10) : NaN;   // "Day 2" or 2
-      const left = dlr && !isNaN(dayNow) ? dlr.day - dayNow : NaN;
-      const dlText = !dlr ? "" : isNaN(left) ? "Day " + dlr.day : left < 0 ? `overdue by ${-left} day${left === -1 ? "" : "s"}` : left === 0 ? "due today" : `${left} day${left === 1 ? "" : "s"} left`;
-      const dlBadge = dlr && q.status === "active" ? ` <span class="dlbadge dledit${left < 0 ? " over" : left === 0 ? " today" : ""}" data-dl="${esc(q.name)}" data-day="${dlr.day}" title="Deadline: Day ${dlr.day}${isNaN(dayNow) ? "" : " (it is Day " + dayNow + ")"}. Click to change or remove it.">⏰ ${dlText}</span>` : "";
-      const dlAdd = !dlr && q.status === "active" ? `<div class="qstat"><a href="#" class="dledit" data-dl="${esc(q.name)}" data-day="">⏰ Set a deadline</a></div>` : "";
-      const tip = isNew ? "New this turn" : changed ? `Before: ${old.status}${old.objectives && old.objectives.length ? ", " + old.objectives.filter((o) => o.done).length + "/" + old.objectives.length + " objectives" : ""}  →  After: ${q.status}${ob.length ? ", " + dn + "/" + ob.length + " objectives" : ""}` : "";
-      return `<details class="quest ${q.status}${isNew || changed ? " chg" : ""}" data-q="${esc(q.name)}"${open ? " open" : ""}${tip ? ` title="${esc(tip)}"` : ""}><summary><span class="qn">${esc(q.name)}${dlBadge}</span>${isNew ? ` <span class="newtag">new</span>` : ""}
-        <span class="stchip ${done ? "st-immune" : fail ? "st-dead" : "st-other"}">${done ? "✓ Completed" : fail ? "Failed" : ob.length ? `${dn}/${ob.length}` : "Active"}</span></summary>
-        <div class="qbody">${ob.length ? `<ul class="qobj">${ob.map((o) => `<li class="${o.done ? "done" : ""}">${o.done ? "✓" : "○"} ${esc(o.text)}</li>`).join("")}</ul>` : ""}
-        ${q.reward ? `<div class="qrew"><small>${done ? "Reward granted" : "Reward"}</small> ${esc(q.reward)}</div>` : ""}<div class="qstat"><small>Status</small> ${esc(q.status)}</div>${dlAdd}</div></details>`;
-    }).join("") : `<div class="side-empty">No quests right now.</div>`);
-  }
-  const jr = (tr.journal || []).slice().reverse();
-  if (F.some((x) => x.kind === "quests") && jr.length) {
-    qh = qh || `<div class="qhead"><b>Quests</b> <small>0 active</small></div><div class="side-empty">No quests right now.</div>`;
-    qh += `<details class="qjournal"><summary>Journal · ${jr.length} finished</summary>${jr.map((q) => `<div class="qj ${q.status}"><span class="stchip ${q.status === "completed" ? "st-immune" : "st-dead"}">${q.status === "completed" ? "✓" : "✗"}</span> <b>${esc(q.name)}</b>${q.reward ? ` <small class="muted">${esc(q.reward)}</small>` : ""}${q.turn ? ` <small class="muted">· turn ${q.turn}</small>` : ""}</div>`).join("")}</details>`;
-  }
-  if (!info && !chars && !qh && !itemsHtml) return "";
+    let out = names.map(build).join("");
+    for (const c of sheets && (story.statsheets || {}).on ? story.cast || [] : []) {      // characters with a sheet but no row of their own in the tracker
+      if (sheetShown.has(c.slug)) continue;
+      const blk = sheetBlockHtml(c); if (!blk) continue;
+      out += `<div class="pchar"><div class="row"><span class="pav sm">${normalUrl(c) ? `<img src="${thumbUrl(normalUrl(c), 96)}" alt="">` : esc(c.name.charAt(0).toUpperCase())}</span><span class="pname" data-slug="${esc(c.slug)}">${esc(c.name)}</span></div>${blk}</div>`;
+    }
+    return out;
+  };
+  const questsHtml = (wants, journal) => {
+    let qh = "";
+    for (const f of F.filter((x) => x.kind === "quests" && wants("quests", x))) {
+      const k = f.id.split(".")[1], list = (tr.me || {})[k]; if (!Array.isArray(list)) continue;
+      const ch = find("me", null, k), before = Array.isArray(ch && ch.b) ? ch.b : [], same = (q) => before.find((x) => x.name === q.name);
+      const act = list.filter((q) => q.status === "active").length;
+      qh += `<div class="qhead"><b>${esc(f.label)}</b> <small>${act} active</small></div>` + (list.length ? list.map((q) => {
+        const old = same(q), isNew = ch && !old, changed = ch && old && JSON.stringify(old) !== JSON.stringify(q), done = q.status === "completed", fail = q.status === "failed";
+        const ob = q.objectives || [], dn = ob.filter((o) => o.done).length, open = openQuests.has(q.name) || done;
+        const qk = (x) => String(x).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(), dlr = (tr._deadlines || []).find((d) => qk(d.name) === qk(q.name) || qk(q.name).includes(qk(d.name)) || qk(d.name).includes(qk(q.name)));
+        const dayF = F.find((x) => /^day$/i.test(x.label) && /^(scene|me)\./.test(x.id)), dayRaw = dayF ? String((tr[dayF.id.split(".")[0]] || {})[dayF.id.split(".")[1]] ?? "") : "", dayNow = /\d/.test(dayRaw) ? parseInt(dayRaw.replace(/^\D+/, ""), 10) : NaN;   // "Day 2" or 2
+        const left = dlr && !isNaN(dayNow) ? dlr.day - dayNow : NaN;
+        const dlText = !dlr ? "" : isNaN(left) ? "Day " + dlr.day : left < 0 ? `overdue by ${-left} day${left === -1 ? "" : "s"}` : left === 0 ? "due today" : `${left} day${left === 1 ? "" : "s"} left`;
+        const dlBadge = dlr && q.status === "active" ? ` <span class="dlbadge dledit${left < 0 ? " over" : left === 0 ? " today" : ""}" data-dl="${esc(q.name)}" data-day="${dlr.day}" title="Deadline: Day ${dlr.day}${isNaN(dayNow) ? "" : " (it is Day " + dayNow + ")"}. Click to change or remove it.">⏰ ${dlText}</span>` : "";
+        const dlAdd = !dlr && q.status === "active" ? `<div class="qstat"><a href="#" class="dledit" data-dl="${esc(q.name)}" data-day="">⏰ Set a deadline</a></div>` : "";
+        const tip = isNew ? "New this turn" : changed ? `Before: ${old.status}${old.objectives && old.objectives.length ? ", " + old.objectives.filter((o) => o.done).length + "/" + old.objectives.length + " objectives" : ""}  →  After: ${q.status}${ob.length ? ", " + dn + "/" + ob.length + " objectives" : ""}` : "";
+        return `<details class="quest ${q.status}${isNew || changed ? " chg" : ""}" data-q="${esc(q.name)}"${open ? " open" : ""}${tip ? ` title="${esc(tip)}"` : ""}><summary><span class="qn">${esc(q.name)}${dlBadge}</span>${isNew ? ` <span class="newtag">new</span>` : ""}
+          <span class="stchip ${done ? "st-immune" : fail ? "st-dead" : "st-other"}">${done ? "✓ Completed" : fail ? "Failed" : ob.length ? `${dn}/${ob.length}` : "Active"}</span></summary>
+          <div class="qbody">${ob.length ? `<ul class="qobj">${ob.map((o) => `<li class="${o.done ? "done" : ""}">${o.done ? "✓" : "○"} ${esc(o.text)}</li>`).join("")}</ul>` : ""}
+          ${q.reward ? `<div class="qrew"><small>${done ? "Reward granted" : "Reward"}</small> ${esc(q.reward)}</div>` : ""}<div class="qstat"><small>Status</small> ${esc(q.status)}</div>${dlAdd}</div></details>`;
+      }).join("") : `<div class="side-empty">No quests right now.</div>`);
+    }
+    const jr = (tr.journal || []).slice().reverse();
+    if (journal && F.some((x) => x.kind === "quests") && jr.length) {
+      if (!qh && F.some((x) => x.kind === "quests" && wants("quests", x))) qh = `<div class="qhead"><b>Quests</b> <small>0 active</small></div><div class="side-empty">No quests right now.</div>`;
+      qh += `<details class="qjournal"><summary>Journal · ${jr.length} finished</summary>${jr.map((q) => `<div class="qj ${q.status}"><span class="stchip ${q.status === "completed" ? "st-immune" : "st-dead"}">${q.status === "completed" ? "✓" : "✗"}</span> <b>${esc(q.name)}</b>${q.reward ? ` <small class="muted">${esc(q.reward)}</small>` : ""}${q.turn ? ` <small class="muted">· turn ${q.turn}</small>` : ""}</div>`).join("")}</details>`;
+    }
+    return qh;
+  };
+  const tabHtml = (t) => {
+    const has = (b) => t.show.includes(b), wants = (b, f) => has(b) || t.show.includes("f:" + f.id);      // the whole block, or this one tracker
+    const points = pf && [pf.id, ...pf.spend_on].some((id) => byId[id] && wants(isItemField(byId[id]) ? "items" : "stats", byId[id])) ? pointsBanner : "";
+    const scene = (has("clock") ? clockPill : "") + kv("scene", (f) => wants("scene", f));
+    const me = points + (byId["me.status"] && wants("stats", byId["me.status"]) ? meStatus : "") + kv("me", (f) => !isItemField(f) && wants("stats", f));
+    return (t.text ? `<div class="tabnote">${esc(t.text)}</div>` : "") + (has("you") ? youCard : "") + (scene ? `<h4>Scene${tr.turn ? ` · turn ${tr.turn}` : ""}</h4>${scene}` : "") + (me ? `<h4>Stats</h4>${me}` : "")
+      + peopleHtml(wants, has("sheets")) + (has("inventory") && typeof invCardsHtml === "function" ? invCardsHtml() : "") + kv("me", (f) => isItemField(f) && wants("items", f)) + questsHtml(wants, has("journal"));
+  };
   const list = changes.map((c) => { const f = byId[`${c.s}.${c.k}`]; return `${c.n ? c.n + " · " : ""}${c.k === "*" ? "new character" : (f ? f.label : c.k) + ": " + fmtVal(c.b) + " → " + fmtVal(c.a)}`; });
-  const panes = [["status", "Status", info], ["rel", "Relations", rel], ["cast", artN ? "Cast 🎨" : "Cast", castH], ["items", "Items", itemsHtml], ["quests", qn ? `Quests · ${qn}` : "Quests", qh]].filter((x) => x[2]);
-  if (!panes.some((x) => x[0] === panelTab)) panelTab = panes[0][0];
-  const chgbar = `<div class="chgbar${changes.length ? "" : " none"}" title="${esc(list.join("\n") || "Nothing changed in the last reply")}">${changes.length ? `● ${changes.length} change${changes.length > 1 ? "s" : ""} this turn` : "No changes this turn"}</div>`;
-  const tabs = `<div class="ptabs">${panes.length > 1 ? panes.map((x) => `<button class="ptab${x[0] === panelTab ? " on" : ""}" data-tab="${x[0]}">${esc(x[1])}</button>`).join("") : `<span class="ptitle">${esc(panes[0][1])}</span>`}${(story.sidebar || {}).editable ? `<button class="pedit" title="Edit the values by hand">✎</button>` : ""}<button class="pmin" title="${panelMin ? "Show the panel" : "Minimize the panel"}">${panelMin ? "▸" : "▾"}</button></div>`;
-  return chgbar + tabs + (panelMin ? "" : panes.filter((x) => x[0] === panelTab).map((x) => `<div class="ppane">${x[2]}</div>`).join(""));
+  const qn = F.filter((f) => f.kind === "quests").reduce((n, f) => { const l = (tr.me || {})[f.id.split(".")[1]]; return n + (Array.isArray(l) ? l.filter((q) => q.status === "active").length : 0); }, 0);
+  const panes = tabLayout().filter((t) => t.on).map((t) => {      // a built-in tab waits until it has something to show; one you made is always there
+    const html = tabHtml(t) || (isOwnTab(t) ? `<div class="side-empty">Nothing here yet.</div>` : "");
+    return [t.id, tabName(t) + (t.show.includes("cast") && needsArt.size ? " 🎨" : "") + (t.show.includes("quests") && qn ? ` · ${qn}` : ""), html];
+  }).filter((x) => x[2]);
+  const chgbar = `<div class="chgbar${changes.length ? "" : " none"}" title="${esc(list.join("\n") || "Nothing changed in the last reply")}">${changes.length ? `● ${changes.length} change${changes.length > 1 ? "s" : ""} this turn` : "No changes this turn"}<button class="ptabcfg" title="Choose the tabs and what they show" aria-label="Choose the tabs">⚙</button></div>`;
+  if (!panes.length) return chgbar + `<div class="side-empty">No tabs to show. Press ⚙ to choose some.</div>`;
+  const cur = panes.some((x) => x[0] === panelTab) ? panelTab : panes[0][0];       // the tab you were on comes back when it has something to show again
+  const tabs = `<div class="ptabs">${panes.length > 1 ? `<button class="ptabgo hidden" data-go="-1" title="Earlier tabs" aria-label="Earlier tabs">‹</button><div class="ptabrow">` + panes.map((x) => `<button class="ptab${x[0] === cur ? " on" : ""}" data-tab="${x[0]}">${esc(x[1])}</button>`).join("") + `</div><button class="ptabgo hidden" data-go="1" title="More tabs" aria-label="More tabs">›</button>` : `<span class="ptitle">${esc(panes[0][1])}</span>`}${(story.sidebar || {}).editable ? `<button class="pedit" title="Edit the values by hand">✎</button>` : ""}<button class="pmin" title="${panelMin ? "Show the panel" : "Minimize the panel"}">${panelMin ? "▸" : "▾"}</button></div>`;
+  return chgbar + tabs + (panelMin ? "" : panes.filter((x) => x[0] === cur).map((x) => `<div class="ppane">${x[2]}</div>`).join(""));
 }
 
+// The row of tabs stays on one line. When it is wider than the panel, small arrows at its ends move it. The place is kept when the panel is redrawn.
+let stripAt = 0, stripTab = null, stripWatch = null;
+function bindTabStrip(el) {
+  if (stripWatch) { stripWatch.disconnect(); stripWatch = null; }
+  const row = el.querySelector(".ptabrow"); if (!row) return;
+  const [back, on] = el.querySelectorAll(".ptabgo"), cur = row.querySelector(".ptab.on"), key = (story && story.id) + "|" + (cur && cur.dataset.tab);
+  const most = () => row.scrollWidth - row.clientWidth;
+  const arrows = () => {      // both take their place as soon as one is needed, so the tabs do not jump while you move through them
+    const wide = row.scrollWidth > row.parentElement.clientWidth - [...row.parentElement.children].reduce((n, x) => n + (x === row || x.classList.contains("ptabgo") ? 0 : x.offsetWidth), 0) - 12;
+    back.classList.toggle("hidden", !wide); on.classList.toggle("hidden", !wide);
+    back.disabled = row.scrollLeft <= 1; on.disabled = row.scrollLeft >= most() - 1;
+  };
+  const reveal = () => { const a = cur.getBoundingClientRect(), r = row.getBoundingClientRect(); if (a.left < r.left) row.scrollLeft -= r.left - a.left; else if (a.right > r.right) row.scrollLeft += a.right - r.right; };
+  let placed = false;
+  const fit = () => { if (!row.clientWidth) return; arrows(); if (!placed) { row.scrollLeft = stripAt; placed = true; } if (cur && stripTab !== key) { reveal(); stripTab = key; stripAt = row.scrollLeft; } arrows(); };      // (on a phone the panel has no width until it is opened)
+  fit();
+  row.onscroll = () => { if (!row.isConnected || !row.clientWidth) return; stripAt = row.scrollLeft; arrows(); };
+  row.onwheel = (e) => { if (most() > 0 && !e.shiftKey && Math.abs(e.deltaY) > Math.abs(e.deltaX)) { e.preventDefault(); row.scrollLeft += e.deltaY; } };
+  const go = (d) => {      // the first tab that is cut off on that side moves to the other end, so every tab is seen whole once
+    const r = row.getBoundingClientRect(), all = [...row.querySelectorAll(".ptab")].map((t) => t.getBoundingClientRect()), was = row.scrollLeft;
+    const t = d > 0 ? all.find((x) => x.right > r.right + 1) : all.reverse().find((x) => x.left < r.left - 1);
+    if (t) row.scrollLeft += d > 0 ? t.left - r.left : t.right - r.right;
+    if (Math.abs(row.scrollLeft - was) < 1 || (row.scrollLeft - was) * d < 0) row.scrollLeft = was + d * row.clientWidth;      // a tab wider than the whole row
+    stripAt = row.scrollLeft; arrows();
+  };
+  back.onclick = () => go(-1); on.onclick = () => go(1);
+  stripWatch = new ResizeObserver(fit); stripWatch.observe(row.parentElement);
+}
 function bindPanel(el) {   // tab clicks, minimize, quest rows (called after the sidebar is drawn)
   const keep = (k, v) => { try { localStorage.setItem(k, v); } catch (e) { /* not saved */ } };
   el.querySelectorAll(".ptab").forEach((b) => b.onclick = () => { panelTab = b.dataset.tab; panelMin = false; keep("panelTab", panelTab); keep("panelMin", "0"); renderSidebar(); });
+  bindTabStrip(el);
+  const tc = el.querySelector(".ptabcfg"); if (tc) tc.onclick = () => openSetting("sbTabsMode");
   const ye = el.querySelector(".youedit"); if (ye) ye.onclick = () => showPlayer();
   const pe = el.querySelector(".pedit"); if (pe) pe.onclick = () => showTrackerValues();
   const m = el.querySelector(".pmin"); if (m) m.onclick = () => { panelMin = !panelMin; keep("panelMin", panelMin ? "1" : "0"); renderSidebar(); };

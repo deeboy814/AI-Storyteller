@@ -162,6 +162,66 @@ def _day(story: dict) -> str:
     return str((story.get("tracker") or {}).get(sec, {}).get(k) or "")
 
 
+_MONTHS = ("january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december")
+_DATE = re.compile(r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", re.IGNORECASE)
+
+
+def date_of(day) -> int | None:
+    """The day of the year in a Day value written as a date ("Monday, October 12"), or None."""
+    m = _DATE.search(str(day or ""))
+    if not m:
+        return None
+    mon, d = (m.group(1), m.group(2)) if m.group(1) else (m.group(4), m.group(3))
+    i = next(i for i, x in enumerate(_MONTHS) if x.startswith(mon.lower()))
+    return sum((31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)[:i]) + int(d)
+
+
+def plain_day(day) -> int | None:
+    """The number in a Day value that counts days ("3", "Day 3"). None for a date or a weekday name: the 12 in "October 12" is not the story's twelfth day."""
+    s = str(day if day is not None else "").strip()
+    m = re.search(r"\bday\s*:?\s*#?(\d+)", s, re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    if date_of(s) is not None or weekday_index(s) is not None:
+        return None
+    m = re.search(r"\d+", s)
+    return int(m.group()) if m else None
+
+
+def day_number(story: dict, day=None) -> int | None:
+    """Which day of the story it is, counting from 1, also when the Day value is a date or a weekday name: then the changes of day so far are counted."""
+    f = _field(story, ("day",))
+    if not f:
+        return None
+    sec, k = f["id"].split(".", 1)
+    now = str((story.get("tracker") or {}).get(sec, {}).get(k) or "") if day is None else str(day)
+    if not now.strip():
+        return None
+    if (n := plain_day(now)) is not None:
+        return n
+    seen = [str((((t.get("before") or {}).get("tracker") or {}).get(sec) or {}).get(k) or "") for t in story.get("turns") or [] if t.get("role") == "assistant"] + [now]
+    n, prev = 1, ""
+    for v in seen:
+        if not v.strip():
+            continue
+        if plain_day(v) is not None:
+            n = plain_day(v)
+        elif prev and v != prev:
+            n += _days_between(prev, v)
+        prev = v
+    return max(1, n)
+
+
+def _days_between(a: str, b: str) -> int:
+    x, y = date_of(a), date_of(b)
+    if x is not None and y is not None:
+        return y - x if -300 < y - x < 300 else (y - x) % 365
+    i, j = weekday_index(a), weekday_index(b)
+    if i is not None and j is not None:
+        return (j - i) % 7
+    return 0 if a.strip().lower() in b.strip().lower() or b.strip().lower() in a.strip().lower() else 1
+
+
 def current(story: dict) -> int | None:
     st = (story.get("tracker") or {}).get("_clock")
     if st is not None:
@@ -235,8 +295,8 @@ def note(story: dict) -> str:
     day = _day(story).strip()
     if re.fullmatch(r"\d+", day):
         day = f"Day {day}"
-    elif wname and day.lower() == wname.lower():
-        day = ""
+    elif wname and wname.lower() in day.lower():
+        wname = ""             # the day says it already ("Monday, October 12")
     wf = _wd_field(story)
     if not is_on(story):
         if not wname:
@@ -244,8 +304,13 @@ def note(story: dict) -> str:
         return (f"[CALENDAR, kept by the app: today is {wname}" + (f" ({day})" if day else "") + ". When a new day begins, the next weekday follows; keep schedules, classes, work and events consistent with it"
                 + (" and print it in the status line as Weekday: Name" if wf else "") + ". Do not print the weekday otherwise.]")
     cfg, m = settings(story), current(story)
-    tf = _field(story, ("time", "clock", "time of day"))
-    return (f"[CLOCK, kept by the app: it is now {fmt(m)} ({part_of_day(m)})" + (f" on {wname}" if wname else "") + (f"{', ' if wname else ' on '}{day}" if day else "") + f". Each reply moves time on by about {cfg['minutes']} minutes unless the story skips time; "
+    from . import rules
+    said = "\n".join([story.get("base_prompt") or ""] + [t.get("text") or "" for t in (story.get("turns") or [])[-4:] if t.get("role") == "assistant"])
+    tf = _field(story, ("time", "clock", "time of day")) and (any(l.strip().lower() in ("time", "clock", "time of day") for l in rules.expected_labels(story)) or re.search(r"\btime\s*:\**\s*\d", said, re.IGNORECASE))
+    shown = fmt(m)
+    if re.search(r"\bh{1,2}:mm\s*(?:am|pm)|\d{1,2}:\d{2}\s*[ap]\.?m\b", said, re.IGNORECASE):       # the story writes 2:15 PM, so it is told 2:15 PM (a mix came out as "17:20 PM")
+        shown = f"{(m // 60 - 1) % 12 + 1}:{m % 60:02d} {'AM' if m < 720 else 'PM'}"
+    return (f"[CLOCK, kept by the app: it is now {shown} ({part_of_day(m)})" + (f" on {wname}" if wname else "") + (f"{', ' if wname else ' on '}{day}" if day else "") + f". Each reply moves time on by about {cfg['minutes']} minutes unless the story skips time; "
             "keep light, meals, curfews and schedules consistent with it, and when the story jumps ahead (a night's sleep, a long march) say so plainly"
             + (" and print the new time in the status line as Time: HH:MM" if tf else "") + (" and the new day as Weekday: Name" if wf and wname else "") + ". Do not print the clock otherwise.]")
 
@@ -295,17 +360,19 @@ def _advance_weekday(story: dict, turn: int, wrapped: bool, day: str) -> list[di
         tr.pop("_wd", None)
         return out
     st = tr.get("_wd")
-    n = re.search(r"\d+", day or "")
+    n, named = plain_day(day), weekday_index(day)          # "Monday, October 12" names the weekday itself
     if st is None:
         st = {"i": start_weekday(story), "day": day, "t": turn, "shown": None}
-        if n:
-            st["i"] = (st["i"] + int(n.group()) - 1) % 7
+        if n is not None:
+            st["i"] = (st["i"] + n - 1) % 7
     elif st["t"] != turn:
-        if n and re.search(r"\d+", st.get("day") or ""):
-            st["i"] = (st["i"] + int(n.group()) - int(re.search(r"\d+", st["day"]).group())) % 7      # Day 3 -> Day 5 is two weekdays on (or back, after an undo)
+        if n is not None and plain_day(st.get("day")) is not None:
+            st["i"] = (st["i"] + n - plain_day(st["day"])) % 7      # Day 3 -> Day 5 is two weekdays on (or back, after an undo)
         elif (day and day != st.get("day")) or wrapped:
             st["i"] = (st["i"] + 1) % 7
         st["t"] = turn
+    if named is not None:
+        st["i"] = named
     st["day"] = day or st.get("day")
     f = _wd_field(story)
     if f:

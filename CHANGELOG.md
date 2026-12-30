@@ -1,5 +1,51 @@
 # Changelog
 
+## 1.12.0
+**Local play: the app keeps the books, the model writes the story. Side panel tabs of your own**
+
+- **The app does the sums.** With a local narrator, XP, levels, stats, points and scores such as merit change only by what a reply announces. A level-up is announced and pays its points, a quest pays once, and stats no longer change by themselves.
+- **Points in your own words.** "I put my points into Reflexes and Stamina, evenly" is worked out by the app, as with the Assign points button. With no points left, nothing changes.
+- **Status lines are always whole.** When the narrator leaves out a value, or the whole line, the app writes it from its own numbers, and the level fits the XP.
+- **Quests** are read from the printed quest lines. A line that only repeats the last one is left out, and a quest is not "completed" while the same reply lists it as open. An update with nothing left to do closes the quest and pays it.
+- **Menu commands work.** Quests, Status, Skills, Relationships, Map and Inventory, pressed as a command button or typed, are shown by the app at once from its own records, and the story does not move. Before, a local narrator took "Quests" for a move and wrote a chapter about it. Commands only the narrator can answer, such as *Shop*, now get just the list, and no time passes. The same goes for 💬 Out of character. Neither uses up a story event that is due or counts as a move there.
+- **Quests printed as a small window** ("[QUEST UPDATE]" with the goals below it) now reach the quest log too, not only one-line quest notices.
+- **Time.** "I sleep until dawn" or "I wait two hours" moves the clock and the day. The clock follows the time a reply shows. A date line keeps its place name, moves on, and gets the right weekday and date. Things with a fixed hour ("curfew at eight") are counted down by the app. "17:20 PM" is gone, and the narrator is told how light it is outside.
+- **Items.** Something you only see is not picked up, and something you carry is not counted again. Everything you gather, buy or pay for is noted by name, and nothing leaves the list unless the story uses it up or gives it away. Reaching for a thing you never had finds nothing. A thing the story locked stays locked until the story opens it.
+- **Hunger and thirst** follow the clock, and eating and drinking help, when the tracker's note says which way they go.
+- **Your character stays yours.** When the story prompt forbids it, the narrator no longer adds speech, thoughts or decisions for your character. A question to your character stays open for you to answer. The story's point of view is said again with every move.
+- **Who speaks.** A private talk stays private, and not everyone in the room gets a line in every reply.
+- **No menu at the end.** A closing paragraph that only asks what you will do next and lists the choices is left out, and scenery or speech repeated from earlier replies goes, also in stories set in italics. A phrase that keeps coming back in reply after reply is named to the narrator, so that it uses something else.
+- **More room in stories with a big cast.** The picture list sent with every move names everyone, but spells out moods and outfits only for the people in the scene. A small model has more room for the story's history and for whole replies.
+- **Reply length** is learned also from replies that ran too long, so a wordy model settles near the length the story asks for.
+- **Portraits the narrator forgot** are added above a character's line when it is clear who speaks.
+- **Tidier replies:** half-written tags are mended or removed, no printed copies of the inventory, clock or hidden numbers, no notes of the model to itself, no line of speech said twice, your move not written out again as the first line, and italics stay the way the story has them.
+
+### Side panel: your own choice of tabs
+
+- **Choose the tabs.** Tick which tabs the side panel has, rename and reorder them, and choose what each one shows, down to single trackers. Press ⚙ at the top of the panel. Set it for one story (📝 Story → ⚙ Story settings → Side panel) or for every story (⚙ Settings → Story defaults).
+- **Make your own tabs** with any mix of contents and a text of your own.
+- **Shorter field list.** Your status, Alignment, Your bonds, Stats, and each character's Status, Affection, Bonds, Location and Thought are no longer offered or ticked by default. A story that already uses them keeps them.
+- When the tabs do not all fit, small ‹ and › arrows at the ends of the row move through them (the mouse wheel does too).
+
+### Fixes (online stories too)
+
+- **Saving Story settings** no longer rebuilds the side panel when only other settings changed (it did in stories with a slider or a status tracker).
+- **Trackers:** switching *narrator-only* on or off, or changing what a counter counts in, is saved also when it is the only change.
+- **Points just spent** are no longer added a second time by the helper AI that updates the side panel.
+- **Find a setting** unfolds the right section also when the same window was open just before.
+- **Day events that never came.** Story events tied to a day could stay silent for good in older imported stories (their links to the event before were broken), or come all at once when the day is a date ("October 12" was read as day 12). Both are mended when the story is played.
+- **Restarting a story** gives your character the items they had at the start, not everything found since. The starting stats and free points are read from the character sheet on the first move.
+- **Notifications in code quotes** (`[SYSTEM NOTIFICATION] ...`) count for the quest log and quest deadlines like any other.
+- **The first value of a status line** ("[SYSTEM NOTIFICATION] Day: 3   Lives: 3") is read by the app like the rest, so no AI call is needed for it.
+- **Home and Settings** stay in the top bar while the left panel is open, and the panel scrolls when the window is too low for all its buttons.
+- **Pictures after a graphics driver update.** Until the computer was restarted, the app found no graphics card, left the story model in video memory, and local pictures failed. It now asks the driver directly, and says that a restart is due.
+- A tracker's starting value now also counts for the people in the story (local play).
+
+### Examples
+
+- **The Lantern Market** has a tab of its own in the side panel (*Market*), *Quests* and *Status* buttons with a *Player commands* section in its prompt, and a *Mood* tracker for each character in place of the older fields.
+- The story prompt template and the package guide explain player commands and side panel tabs.
+
 ## 1.11.0
 **One look, settings where you expect them, and local play closer to an online narrator**
 

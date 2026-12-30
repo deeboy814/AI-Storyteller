@@ -429,7 +429,9 @@ def recommend(text: list[dict], images: list[dict], hw: dict) -> tuple[dict, lis
     elif img_online:
         recs["images"] = {"provider": img_online["id"], "model": best_img(img_online), "why": f"{img_online['name']} makes the pictures (billed per image)."}
     # --- warnings
-    if hw["vram_gb"] <= 0:
+    if hw.get("driver_stale"):
+        notes.append("The graphics driver was updated and this computer has not been restarted since. Restart it: until then the graphics card may not work properly.")
+    if hw["vram_gb"] <= 0 and not hw.get("driver_stale"):
         notes.append("No dedicated graphics card was detected, so local models would run on the CPU and be slow. Online models are the better choice for the story.")
     st, im = recs.get("story"), recs.get("images")
     if st and im and st["provider"] == "ollama" and im["provider"] == "comfyui":

@@ -14,7 +14,7 @@ from pathlib import Path
 
 import httpx
 
-from . import localai, store
+from . import hardware, localai, store
 
 _last = {"comfy": 0.0, "ollama": 0.0}
 _proc: subprocess.Popen | None = None
@@ -127,9 +127,8 @@ def _base(cfg: dict, kind: str, pid: str) -> str:
 # ---------------- hardware ----------------
 def vram() -> dict:
     try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total,memory.used,memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=4).stdout
-        t, u, f = [int(x) for x in out.splitlines()[0].split(",")]
-        return {"total_gb": round(t / 1024, 1), "used_gb": round(u / 1024, 1), "free_gb": round(f / 1024, 1)}
+        c = hardware.cards()[0][0]
+        return {"total_gb": round(c["total"] / 1024, 1), "used_gb": round(c["used"] / 1024, 1), "free_gb": round(c["free"] / 1024, 1)}
     except Exception:
         return {}
 

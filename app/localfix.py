@@ -117,7 +117,7 @@ def _words(p: str) -> list[str]:
 
 def repeat_note(story: dict, replies: int = 5) -> str:
     """A note naming phrases used in at least 3 of the last replies, and paragraph openers used in at least 3; "" when nothing repeats (or too few replies)."""
-    texts = [t["text"] for t in story.get("turns", []) if t["role"] == "assistant"][-replies:]
+    texts = [t["text"] for t in story.get("turns", []) if t["role"] == "assistant" and not t.get("quiet")][-replies:]
     if len(texts) < 4:
         return ""
     names = _names(story)
@@ -185,7 +185,7 @@ def _runs(words: list[str], n: int) -> set[tuple]:
 
 
 def earlier_replies(story: dict, n: int = 12) -> list[str]:
-    return [t["text"] for t in story.get("turns", []) if t["role"] == "assistant"][-n:]
+    return [t["text"] for t in story.get("turns", []) if t["role"] == "assistant" and not t.get("quiet")][-n:]
 
 
 def is_copy(start: str, earlier: list[str]) -> bool:
@@ -225,7 +225,8 @@ def drop_repeats(text: str, earlier: list[str]) -> tuple[str, int]:
             out.append(ln)
             continue
         keep, cut = [], 0
-        for s in _SENT.findall(ln):
+        italic = re.fullmatch(r"(\s*)\*([^*\n]+)\*(\s*)", ln)          # a paragraph set in italics as a whole: its sentences are looked at without the asterisks
+        for s in _SENT.findall(italic.group(2) if italic else ln):
             w = _words(s)
             runs = _runs(w, 5)
             whole = s.count('"') % 2 == 0 and s.count("\u201c") == s.count("\u201d") and s.count("*") % 2 == 0      # never half of a quote or of italics
@@ -238,6 +239,8 @@ def drop_repeats(text: str, earlier: list[str]) -> tuple[str, int]:
             continue
         gone += cut
         rest = "".join(keep).strip()
+        if rest and italic:
+            rest = f"*{rest}*"
         if rest:
             out.append(rest)
         elif out:                                   # the whole paragraph went: its picture tag goes with it
@@ -267,7 +270,7 @@ def _count(text: str) -> int:
 
 def length_note(story: dict) -> str:
     """A nudge when the last reply is far longer or shorter than the story's usual one (the median of its first replies); "" otherwise."""
-    texts = [t["text"] for t in story.get("turns", []) if t["role"] == "assistant"]
+    texts = [t["text"] for t in story.get("turns", []) if t["role"] == "assistant" and not t.get("quiet")]
     if len(texts) < 6:
         return ""
     usual = statistics.median(_count(t) for t in texts[:8])

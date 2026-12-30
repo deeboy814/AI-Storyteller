@@ -26,6 +26,10 @@ def get(story: dict) -> dict:
     b = story.setdefault("beats", default())
     for k, v in default().items():
         b.setdefault(k, v)
+    ids = {it.get("id") for it in b["items"]}
+    for it in b["items"]:            # stories saved by an older version can have links that lost their dashes ("crb1" for "cr-b1"): the event after it would never come
+        if it.get("after") and it["after"] not in ids:
+            it["after"] = next((i for i in ids if i and i.replace("-", "").replace("_", "") == it["after"]), it["after"])
     return b
 
 
@@ -65,7 +69,7 @@ def clean_item(raw: dict, old: dict | None = None) -> dict:
 def moves(story: dict, upto: int | None = None) -> int:
     """How many moves the player has made (counting the one at index `upto` when given)."""
     turns = story.get("turns", [])
-    return sum(1 for t in (turns if upto is None else turns[:upto + 1]) if t.get("role") == "user")
+    return sum(1 for t in (turns if upto is None else turns[:upto + 1]) if t.get("role") == "user" and "menu" not in (t.get("cmds") or []))      # a menu command (menus.MENU) is no move
 
 
 def number(v):
@@ -142,6 +146,9 @@ def is_due(story: dict, it: dict, move_no: int) -> bool:
         want = str(it.get("value", "")).strip().lower()
         return bool(want) and want in str(cur).lower()
     a, b = number(cur), number(it.get("value"))
+    if re.search(r"\.day(_\d+)?$", f):                      # "Monday, October 12" is not day 12
+        from . import clock
+        a = clock.day_number(story, cur) or a
     return a is not None and b is not None and a >= b
 
 

@@ -69,15 +69,28 @@ const storyOptions = {
 const sidePanelHtml = () => `
   <div class="field"><label>What the side panel shows</label><select id="sbMode"><option value="prompt">Leave it to the prompt author</option><option value="player">I choose the fields</option><option value="ai">Let the AI decide</option></select><div class="hint" id="sbHint"></div></div>
   <div id="sbFields"></div><div id="sbCustom"></div><div id="sbAi"></div>
+  <div class="field"><label>Tabs</label><select id="sbTabsMode"><option value="">Same as the app</option><option value="own">This story's own tabs</option></select><div class="hint" id="sbTabsHint"></div></div>
+  <div id="sbTabs"></div>
   <label class="chk top"><input type="checkbox" id="sbEditable"><span><b>Let me edit the side panel's values by hand</b><span class="hint">Adds a ✎ button to the side panel, for imports whose numbers came out wrong or any value you want to correct. Works right away, without pressing Save. The AI still updates the values after each reply.</span></span></label>`;
 const sidePanelTail = () => `<div class="actions left"><button id="sbBuild" title="Forget the panel's values and read them again from the whole story (corrects a panel that went wrong)">Re-read the story and rebuild</button><span class="hint" id="sbNote"></span></div>`;
+let sbTabsEd = null;
+// The built-in fields that start ticked. The older kinds (your status, bonds, thoughts…) are ticked only where the player chose them or the story fills them in.
+function panelTicks(sb) {
+  if (sb.mode === "player" || (sb.mode === "prompt" && (sb.custom || []).length)) return sb.fields || [];
+  return TRACKER_FIELDS.filter((f) => ((sb.fields || []).includes(f.id) && !f.legacy) || (f.legacy && hasValue(f))).map((f) => f.id);
+}
+function fieldTicksHtml(ticked) {      // the tick list; the older kinds are listed only when they are in use
+  const offer = TRACKER_FIELDS.filter((f) => !f.legacy || ticked.includes(f.id));
+  return [["scene", "Scene"], ["me", "You"], ["chars", "Characters"]].map(([g, t]) => [t, offer.filter((f) => f.id.startsWith(g + "."))]).filter(([, l]) => l.length)
+    .map(([t, l]) => `<div class="sbgroup"><b>${t}</b>${l.map((f) => `<label class="chk"><input type="checkbox" data-f="${f.id}" ${ticked.includes(f.id) ? "checked" : ""}> ${esc(f.label)}</label>`).join("")}</div>`).join("");
+}
 function bindSidePanel() {
   const HINTS = { prompt: "Shows whatever the story prompt's own status panel or state block provides, and nothing extra.", player: "Shows only the fields you tick. Read from the story's status panel when it writes one; otherwise the AI reads each reply (one small background call).", ai: "The AI reads your story prompt, decides what is worth tracking, and updates it after each reply (one small background call)." };
   const sb = story.sidebar || { mode: "prompt", fields: [] }, note = (t) => { if ($("sbNote")) $("sbNote").textContent = t; };
   $("sbMode").value = sb.mode;
   $("sbEditable").checked = !!sb.editable;
   $("sbEditable").onchange = async (e) => { try { const r = await api(`/stories/${story.id}/sidebar/editable`, { method: "PUT", body: { on: e.target.checked } }); story.sidebar = r.sidebar; renderSidebar(); } catch (err) { e.target.checked = !e.target.checked; alert(err.message); } };
-  $("sbFields").innerHTML = [["scene", "Scene"], ["me", "You"], ["chars", "Characters"]].map(([g, t]) => `<div class="sbgroup"><b>${t}</b>${TRACKER_FIELDS.filter((f) => f.id.startsWith(g + ".")).map((f) => `<label class="chk"><input type="checkbox" data-f="${f.id}" ${(sb.fields || []).includes(f.id) ? "checked" : ""}> ${esc(f.label)}</label>`).join("")}</div>`).join("");
+  $("sbFields").innerHTML = fieldTicksHtml(panelTicks(sb));
   sbTrk = trackerEditor($("sbCustom"), sb.custom || [], () => ({ storyId: story.id }));
   const drawAi = () => {
     $("sbAi").innerHTML = `${(sb.schema || []).length ? '<div class="hint">The AI decided to track:</div><ul class="sbl">' + sb.schema.map((f) => `<li><b>${esc(f.label)}</b> <small>${esc(f.id)} · ${esc(f.kind)}${f.options ? " · " + esc(f.options.join("/")) : ""}${f.kind === "slider" ? ` · ${f.min}–${f.max}` : ""}</small></li>`).join("") + "</ul>" : '<div class="hint">The AI will decide when you save.</div>'}<div class="actions left"><button id="sbRedo">Let the AI decide again</button></div>`;
@@ -91,15 +104,30 @@ function bindSidePanel() {
     const m = $("sbMode").value, own = m === "player" || (m === "prompt" && sbTrk && sbTrk.get().length);   // a story that has its own trackers keeps showing them in "prompt" mode
     $("sbHint").textContent = HINTS[m] + (m === "prompt" && own ? " This story has its own trackers, so they still show and the AI keeps them updated." : "");
     $("sbFields").classList.toggle("hidden", !own); $("sbCustom").classList.toggle("hidden", !own); $("sbAi").classList.toggle("hidden", m !== "ai");
+    if (sbTabsEd) sbTabsEd.redraw();
   };
+  const shown = () => {      // the trackers as this window has them now, saved or not
+    const m = $("sbMode").value, own = sbTrk ? sbTrk.get() : [];
+    if (m === "ai") return sb.schema || [];
+    return m === "player" || own.length ? TRACKER_FIELDS.filter((f) => document.querySelector(`#sbFields input[data-f="${f.id}"]:checked`)).concat(own) : TRACKER_FIELDS.filter((f) => !f.legacy || hasValue(f));
+  };
+  sbTabsEd = tabsEditor($("sbTabs"), sb.tabs || tabLayout(), shown);
+  $("sbTabsMode").value = sb.tabs ? "own" : "";
+  const tabsMode = () => {
+    const own = $("sbTabsMode").value === "own"; $("sbTabs").classList.toggle("hidden", !own);
+    $("sbTabsHint").textContent = own ? "Tick the tabs you want, rename or move them, and press What it shows to choose what is on each. ＋ Make a tab adds one of your own. A usual tab stays hidden while it has nothing to show. This changes only what you see; the narrator still knows every value."
+      : "Uses the tabs set for every story in ⚙ Settings → Story defaults.";
+  };
+  $("sbTabsMode").onchange = tabsMode; tabsMode();
+  $("sbFields").addEventListener("change", () => sbTabsEd.redraw()); $("sbCustom").addEventListener("change", () => sbTabsEd.redraw());
   drawAi(); $("sbMode").onchange = draw; draw();
   $("sbBuild").onclick = async (e) => { e.target.disabled = true; note("Building…"); try { story = await api(`/stories/${story.id}/sidebar/build?fresh=true`, { method: "POST" }); renderSidebar(); note("Done."); } catch (err) { note(err.message); } if ($("sbBuild")) $("sbBuild").disabled = false; };
 }
 // The side panel's choices as the server wants them, or null when nothing changed (a save rebuilds the panel).
 function sidePanelChange() {
-  const mode = $("sbMode").value, fields = [...document.querySelectorAll("#sbFields input:checked")].map((i) => i.dataset.f), old = story.sidebar || {}, custom = sbTrk ? sbTrk.get() : (old.custom || []);
-  const strip = (l) => JSON.stringify((l || []).map((f) => [f.label, f.scope || f.id.split(".")[0], f.kind, f.min ?? null, f.max ?? null, String(Array.isArray(f.options) ? f.options.join(",") : f.options || ""), f.unit || "", f.note || "", String(Array.isArray(f.levels) ? f.levels.join(",") : f.levels || "").replace(/\s+/g, ""), String(f.max_level ?? ""), String(((l || []).find((h) => h.id && h.id === f.counts) || {}).label || f.counts || "").toLowerCase(), (Array.isArray(f.spend_on) ? f.spend_on.map((x) => ((l || []).find((h) => h.id === x) || {}).label || x).join(",") : String(f.spend_on || "")).toLowerCase().replace(/\s+/g, ""), String(f.spend_cap ?? "")]));
-  return mode !== old.mode || JSON.stringify(fields) !== JSON.stringify(old.fields || []) || strip(custom) !== strip(old.custom) ? { mode, fields, custom } : null;
+  const mode = $("sbMode").value, fields = [...document.querySelectorAll("#sbFields input:checked")].map((i) => i.dataset.f), was = panelTicks(story.sidebar || {}), old = story.sidebar || {}, custom = sbTrk ? sbTrk.get() : (old.custom || []);
+  const strip = (l) => JSON.stringify((l || []).map((f) => [f.label, f.scope || f.id.split(".")[0], f.kind, String(f.min ?? ""), String(f.max ?? ""), String(Array.isArray(f.options) ? f.options.join(",") : f.options || "").replace(/\s*,\s*/g, ",").trim(), !!f.hidden, String(f.start ?? ""), f.counts && f.counts_unit === "days" ? "days" : "", f.unit || "", f.note || "", String(Array.isArray(f.levels) ? f.levels.join(",") : f.levels || "").replace(/\s+/g, ""), String(f.max_level ?? ""), String(((l || []).find((h) => h.id && h.id === f.counts) || {}).label || f.counts || "").toLowerCase(), (Array.isArray(f.spend_on) ? f.spend_on.map((x) => ((l || []).find((h) => h.id === x) || {}).label || x).join(",") : String(f.spend_on || "")).toLowerCase().replace(/\s+/g, ""), String(f.spend_cap ?? "")]));
+  return mode !== old.mode || JSON.stringify([...fields].sort()) !== JSON.stringify([...was].sort()) || strip(custom) !== strip(old.custom) ? { mode, fields, custom } : null;
 }
 
 // ---- this story's own values for app-wide settings ("" = the same as the app)
@@ -185,12 +213,14 @@ async function showStorySettings() {
   collapsify($("ssPane"));
   $("mClose").onclick = closeModal;
   $("mSave").onclick = async () => {
-    const o = storyOptions.collect(), bar = sidePanelChange(), prefs = collectPrefs();
+    const o = storyOptions.collect(), bar = sidePanelChange(), prefs = collectPrefs(), tabs = $("sbTabsMode").value === "own" ? sbTabsEd.get() : null, edited = sbTrk ? sbTrk.get() : [];
     $("mSave").disabled = true; $("ssNote").textContent = "Saving…";
     try {
       const { sheets, ...rest } = o;
       let fresh = await api(`/stories/${sid}/settings`, { method: "PUT", body: { ...rest, statsheets: sheets, nsfw: $("sNsfw").checked, prefs } });
       if (bar) fresh = await api(`/stories/${sid}/sidebar`, { method: "PUT", body: bar });
+      const had = (fresh.sidebar || {}).tabs || null, now = tabs && savedTabs(tabs, edited, (fresh.sidebar || {}).custom);
+      if (now ? !had || !sameTabs(now, had) : had) fresh.sidebar = (await api(`/stories/${sid}/sidebar/tabs`, { method: "PUT", body: { tabs: now } })).sidebar;
       if (story && story.id === sid) story = fresh;
       closeModal(); renderAll(); applyTheme(config);
     } catch (err) { $("ssNote").textContent = err.message; $("mSave").disabled = false; }

@@ -1305,6 +1305,24 @@ def test_local_learning():
                     localrt.one_at_a_time = old
                 return order
             check("a picture waits until the text model has finished", asyncio.run(turns()) == ["text", "picture"])
+            import types
+            from app import catalog, hardware
+            real_run = hardware.subprocess
+            says = {"nvidia-smi": ("", "Failed to initialize NVML: Driver/library version mismatch"), "cuda": ("Test Card,16000,900\n", "")}
+
+            def fake_run(cmd, **kw):
+                out, err = says["nvidia-smi" if cmd[0] == "nvidia-smi" else "cuda"]
+                return types.SimpleNamespace(stdout=out, stderr=err)
+            hardware.subprocess, localrt.vram = types.SimpleNamespace(run=fake_run), keep[1]
+            try:
+                hw = hardware.detect(DATA)
+                check("after a driver update without a restart the card is still found, its free memory is known, and a restart is advised",
+                      hw["vram_gb"] == 15.6 and localrt.vram().get("free_gb") == 0.9 and "Restart" in " ".join(catalog.recommend([], [], hw)[1]), hw)
+                says["nvidia-smi"] = ("Test Card, 16000, 1000, 15000\n", "")
+                hw = hardware.detect(DATA)
+                check("...and nothing is said when the driver is fine", hw["vram_gb"] == 15.6 and not hw["driver_stale"] and localrt.vram()["free_gb"] == 14.6, hw)
+            finally:
+                hardware.subprocess = real_run
         finally:
             localrt.ollama_loaded, localrt.vram = keep
         plain = localfix.quote_status(localfix.drop_heading("# Narrator's reply\n\nYou wait.\n\n[M] Coins: 10"), story(sid))
@@ -1444,6 +1462,14 @@ def test_stat_points():
     me = new["tracker"]["me"]
     check("a restarted story starts with the full starting points and stats again", me.get("points") == 53 and me.get("strength") == 5, me)
     check("and the points screen shows them", call("GET", f"/api/stories/{new['id']}/points")["points"] == 53)
+    call("POST", f"/api/stories/{sid}/spend", json={"id": "me.strength", "n": 2})
+    old, HELPER[0] = HELPER[0], json.dumps({"me": {"strength": 12, "agility": 6, "points": 40}})       # a helper that adds the spent points once more
+    client.post(f"/api/stories/{sid}/turn", json={"text": "I train."})
+    s = story(sid)
+    asyncio.run(main._track_with_ai(sid, len(s["turns"]) - 1))
+    HELPER[0] = old
+    me = story(sid)["tracker"]["me"]
+    check("points just spent are not added a second time by the helper AI", (me["strength"], me["points"]) == (10, 48), me)
     t = {"sidebar": {"mode": "player", "fields": [], "custom": [{"id": "me.points", "label": "Points", "kind": "number", "custom": True, "spend_on": ["me.points"]}]}}
     got = []
     for text in ("53 points to assign across seven stats (each starting at 5)", "Unassigned points: 12", "Free points to assign at the start: 5"):
@@ -1483,6 +1509,284 @@ def test_story_settings():
     check("narration: other choices leave the story's own rules first", "Exception" not in prompting.style_block(plain) and "VOICE OF THIS REPLY" not in last(plain))
 
 
+def test_panel_tabs():
+    tr = main.tracker
+    old = {f["id"] for f in tr.DEFAULT_FIELDS if f.get("legacy")}
+    sid = new_story("Tabs")
+    s = story(sid)
+    check("a new story starts without the older side-panel fields", not old & set(s["sidebar"]["fields"]) and not old & {f["id"] for f in tr.active_fields(s)}, s["sidebar"]["fields"])
+    s["sidebar"].update(mode="player", fields=["scene.day", "me.bonds"])
+    check("a story that ticked one keeps it", [f["id"] for f in tr.active_fields(s)] == ["scene.day", "me.bonds"])
+    panel = '```Info\nHead\nDay 3|10:00|"Dock"\nRin\u2500\u2500\nAlignment:Good[2]/Evil[0]|"Newcomer"\nCharacters\u2500\u2500\nOdo:Normal/\u2764\ufe0f20/Pier/"Hm."\n\u2500\u2500\n```'
+    s = {**story(sid), "tracker": tr.blank()}
+    tr.update_from_reply(s, panel, 1)
+    check("a story prompt's own status panel still fills them", {"me.alignment", "chars.affection", "chars.location"} <= {f["id"] for f in tr.active_fields(s)} and tr.visible(s)["chars"]["Odo"]["affection"] == 20, s["tracker"])
+
+    before = story(sid)["tracker"]
+    mine = [{"id": "own_a1", "name": " Purse  and people ", "on": True, "show": ["f:me.gold", "cast", "cast", "nonsense", "f:evil.x"], "text": "Note"}, {"id": "rel", "on": False, "show": ["rel"]}, {"id": "../x", "show": []}, {"id": "rel"}]
+    tabs = call("PUT", f"/api/stories/{sid}/sidebar/tabs", json={"tabs": mine})["sidebar"]["tabs"]
+    check("a story's own tabs are saved clean", tabs[0] == {"id": "own_a1", "name": "Purse and people", "on": True, "show": ["f:me.gold", "cast"], "text": "Note"} and [t["id"] for t in tabs[1:]] == ["rel", "status", "cast", "items", "quests"]
+          and not any(t["on"] for t in tabs[1:]) and story(sid)["sidebar"]["tabs"] == tabs, tabs)
+    check("tabs change nothing the narrator is told", story(sid)["tracker"] == before)
+    call("PUT", f"/api/stories/{sid}/sidebar", json={"mode": "player", "fields": ["scene.day"], "custom": []})
+    check("changing the trackers keeps the tabs", story(sid)["sidebar"].get("tabs") == tabs)
+    check("a story package carries the tabs", main._pack_sidebar({"sidebar": story(sid)["sidebar"]})["tabs"] == tabs)
+    call("PUT", f"/api/stories/{sid}/sidebar/tabs", json={"tabs": None})
+    check("back to the same tabs as the app", "tabs" not in story(sid)["sidebar"])
+    cfg = call("GET", "/api/config")
+    got = call("PUT", "/api/config", json={**cfg, "sidebar_tabs": mine})["sidebar_tabs"]
+    check("tabs for every story are saved in the settings", got == tabs, got)
+    check("and can be put back to the usual ones", call("PUT", "/api/config", json={**cfg, "sidebar_tabs": None})["sidebar_tabs"] is None)
+    js = (ROOT / "static" / "paneltabs.js").read_text(encoding="utf-8")
+    check("the page and the server know the same tabs and contents", all(f'["{x}", "' in js for x in tr.PANEL_TABS + tr.TAB_BLOCKS))
+
+
+def test_steward():
+    """What the app works out itself for a local narrator (app/steward.py)."""
+    from app import beats, clock, steward, layered, prompting
+    say = lambda text, **k: {"role": "assistant", "text": text, **k}
+    ask = lambda text: {"role": "user", "text": text}
+    head = "Begin each reply with one line: `Weekday, Month Day · H:MM AM/PM · Place`."
+    st = {"base_prompt": head, "turns": [say("Monday, October 12 · 3:45 PM · Kitchen\n\nTea."), ask("I wait.")]}
+    fixed = steward.fix_reply(st, "Monday, October 12 · 3:45 PM · ![](place:Living Room)\n\nMore tea.")
+    check("date line: the place by name, its picture below, and a clock that moves", fixed == "Monday, October 12 · 4:15 PM · Living Room\n\n![](place:Living Room)\n\nMore tea.", fixed)
+    st["turns"][0]["text"] = "Saturday, October 31 · 11:30 PM · Kitchen\n\nTea."
+    check("date line: the date goes on over midnight", steward.fix_reply(st, "Saturday, October 31 · 8:00 AM · Kitchen\n\nSun.").startswith("Sunday, November 1 · 8:00 AM"))
+    check("date line: written when the story asks for it and the narrator left it out", steward.fix_reply(st, "The kettle sings.").startswith("Sunday, November 1 · 12:0"), steward.fix_reply(st, "The kettle sings.")[:60])
+    check("date line: a story without one gets none", steward.fix_reply({"base_prompt": "", "turns": [ask("Hi")]}, "The kettle sings.") == "The kettle sings.")
+    check("17:20 PM is 5:20 PM", steward.fix_times("**Day 1 | 17:20 PM** at 12:10 PM, 17:20") == "**Day 1 | 5:20 PM** at 12:10 PM, 17:20")
+
+    side = {"mode": "player", "fields": ["scene.day"], "custom": [{"id": "me.quests", "label": "Quests", "kind": "quests", "custom": True, "unit": ""}]}
+    q = "[QUEST] Updated: Water. Objectives: 1) Fill the tub. 2) Fill the pots. Deadline: Day 1"
+    st = {"base_prompt": "", "sidebar": side, "tracker": tracker.blank(), "turns": [say("Go.\n" + q), ask("I fill the tub.")]}
+    check("quests: a line that only repeats the last one goes", "[QUEST]" not in steward.fix_quests(st, "Splash.\n\n" + q))
+    both = steward.fix_quests(st, "Splash.\n\n[QUEST] Completed: Water.\n" + q.replace("pots", "jars"))
+    check("quests: not completed and still open in the same reply", "Completed" not in both and "jars" in both, both)
+    got = steward.read_quests(st, "[QUEST] Started: Water. Objectives: 1) Fill the tub (done). 2) Fill the pots. Reward: 30 XP. Due: noon.")
+    check("quests: the log is read from the printed line", got and got[1] == [{"name": "Water", "objectives": [{"text": "Fill the tub", "done": True}, {"text": "Fill the pots", "done": False}], "reward": "30 XP", "status": "active"}], got)
+
+    num = lambda i, l, **k: {"id": i, "label": l, "kind": "number", "custom": True, "unit": "", **k}
+    side = {"mode": "player", "fields": [], "custom": [num("scene.day_2", "Day"), num("me.level", "Level"), num("me.xp", "XP", levels=[50, 150]), num("me.grit", "Grit"), num("me.wits", "Wits"),
+                                                      num("me.points", "Points", spend_on=["me.grit", "me.wits"]), num("me.merit", "Merit")]}
+    prompt = ("Every level gives 2 stat points per level.\n`[SYSTEM NOTIFICATION] Day: 1   Level: 1   XP: 0/50   Grit: 5   Wits: 5   Points: 0   Merit: 0`\n"
+              "`[SYSTEM NOTIFICATION] XP +80: two wolves.` / `Level 3 reached. 2 stat points available.` / `Merit +2: held the line.`")
+    line = "[SYSTEM NOTIFICATION] Day: 1   Level: {}   XP: {}   Grit: {}   Wits: {}   Points: {}   Merit: {}"
+    st = {"base_prompt": prompt, "sidebar": side, "tracker": {**tracker.blank(), "scene": {"day_2": 1}, "me": {"level": 1, "xp": 30, "grit": 8, "wits": 6, "points": 0, "merit": 1}}, "turns": [ask("I fight.")]}
+    out = steward.fix_books(st, "A fight.\n\n" + line.format(2, "90/50", 5, 9, 4, 6))
+    check("sums: numbers nobody announced stay as they were", line.format(1, "30/50", 8, 6, 0, 1) in out, out)
+    out = steward.fix_books(st, "A fight.\n\n[SYSTEM NOTIFICATION] XP +40: a wolf.\n[SYSTEM NOTIFICATION] Merit +2: courage.\n\n" + line.format(1, "30/50", 8, 6, 0, 1))
+    check("sums: awards are added, and a new level is announced and pays its points", line.format(2, "70/150", 8, 6, 2, 3) in out and "Level 2 reached. 2 stat points available." in out, out)
+    out = steward.fix_books(st, "Done.\n\n[SYSTEM NOTIFICATION] Quest completed: Chores. Reward: 10 XP, Merit +1.\n[SYSTEM NOTIFICATION] XP +10: Chores.\n\n" + line.format(1, "50/50", 8, 6, 0, 2))
+    check("sums: a quest's reward is paid once", line.format(1, "40/50", 8, 6, 0, 2) in out, out)
+    st["tracker"]["me"]["points"] = 5
+    check("points: spent in the player's own words", steward.spend_from_move(st, "I put my points into Grit and Wits, evenly.") == "" and (st["tracker"]["me"]["grit"], st["tracker"]["me"]["wits"], st["tracker"]["me"]["points"]) == (11, 8, 0), st["tracker"]["me"])
+    st["tracker"]["_lock"] = {"stats": {"me.grit": 11, "me.wits": 8}}
+    out = steward.fix_books(st, "It settles.\n\n[SYSTEM NOTIFICATION] Grit +3 (now 11)\n\n" + line.format(1, "30/50", 11, 8, 0, 1))
+    check("points: telling of the spend does not add it a second time", line.format(1, "30/50", 11, 8, 0, 1) in out, out)
+    st["tracker"].pop("_lock")
+    check("points: none left is said, and nothing changes", "no points left" in steward.spend_from_move(st, "I put 2 points into Grit.") and st["tracker"]["me"]["grit"] == 11)
+    st["turns"] = [say("Night falls. In the dark of the bunk I lie awake; the night is cold, moonlight on the floor."), ask("I run the course.")]
+    check("days: a new morning after a night counts", "Day: 2 " in steward.fix_books(st, "Dawn is not gentle here.\n\n" + line.format(1, "30/50", 11, 8, 0, 1)))
+
+    inv = {"on": True, "items": [{"name": "Phone", "qty": 1, "effect": "", "equipped": False}]}
+    st = {"base_prompt": "A town.", "inventory": inv, "turns": [ask("I pull my crossbow out of the closet.")]}
+    check("inventory: reaching for a thing that was never there", steward.missing(st, "I pull my crossbow out of the closet and load it.") == ["crossbow"], steward.missing(st, "I pull my crossbow out of the closet and load it."))
+    check("inventory: what the player has, the body and the story's own things are fine", not steward.missing(st, "I take my phone out of my pocket, close my eyes and use my hands."))
+    check("inventory: things looked for by name", steward.missing({**st, "turns": [ask("x")]}, "I check my pockets for my car keys.") == ["car keys"] and not steward.missing(st, "I wait for my friend and look for my phone."))
+    add = lambda n: {"op": "add", "n": 1, "name": n, "effect": ""}
+    kept = lambda move, text, *names: [o["name"] for o in steward.check_items(st, [add(n) for n in names], move, text)]
+    check("inventory: seen is not taken, and carried is not gained again", kept("I look inside.", "On the floor lies a flashlight.", "Flashlight") == [] and kept("I look inside.", "I grab the flashlight.", "Flashlight") == ["Flashlight"]
+          and kept("I walk on.", "I grab my phone and go.", "Phone") == [] and kept("I walk on.", "I pocket a second phone.", "Phone") == ["Phone"])
+    st2 = {"base_prompt": "Hunger is never written as numbers.", "inventory": inv, "sidebar": {"mode": "player", "fields": [], "custom": [{"id": "me.hunger", "label": "Hunger", "kind": "slider", "custom": True, "unit": ""}]}, "turns": []}
+    listed = "The door shuts.\n***\n**[INVENTORY]**\nPhone ×1 (battery: 45%)\nWork bag\n**[CLOCK]**\nDay 1 | 4:40 PM\n**[STATUS]**\nHunger: 75\n[QUEST] Started: Home. Objectives: 1) Walk."
+    check("a printed list of what the side panel shows is taken out, the story and quest lines stay", steward.hide_numbers(st2, listed).split("\n") == ["The door shuts.", "", "[QUEST] Started: Home. Objectives: 1) Walk."]
+          and steward.hide_numbers(st2, "The door shuts.\nIt is quiet.") == "The door shuts.\nIt is quiet.", steward.hide_numbers(st2, listed))
+    check("inventory: a heap of things is not a thing", steward.vague_item("Medicine bottles") and not steward.vague_item("Bottle of Ink"))
+    st = {"base_prompt": "", "turns": [say("[SYSTEM NOTIFICATION] Cellar: locked by the innkeeper.")]}
+    check("a thing the story locked stays locked until it says otherwise", "still locked by the innkeeper" in steward.lock_note(st, "I open the cellar.") and not steward.lock_note(st, "I wait.")
+          and not steward.lock_note({**st, "turns": st["turns"] + [say("[SYSTEM NOTIFICATION] Cellar: unlocked.")]}, "I open the cellar."))
+    need = {"id": "me.hunger", "label": "Hunger", "kind": "slider", "custom": True, "unit": "", "note": "Starts at 75 and falls with hours without food; eating raises it."}
+    st = {"base_prompt": "", "clock": {"mode": "on", "start": "10:00", "minutes": 30}, "sidebar": {"mode": "player", "fields": ["scene.time"], "custom": [need]},
+          "tracker": {**tracker.blank(), "me": {"hunger": 60}, "_clock": {"min": 720, "day": "", "t": 2, "shown": None}}, "turns": []}
+    was = {"me": {"hunger": 72}, "_clock": {"min": 600}}
+    steward.drift_needs(st, "I walk.", was)
+    first = st["tracker"]["me"]["hunger"]
+    steward.drift_needs(st, "I eat something.", was)
+    check("needs: hunger falls with the hours and a meal raises it", first == 68 and st["tracker"]["me"]["hunger"] == 92, (first, st["tracker"]["me"]))
+    at = lambda h, move: steward.skip_to({**st, "tracker": {**st["tracker"], "_clock": {"min": h * 60, "day": "", "t": 2, "shown": None}}}, move)
+    check("time: a move that says until when or how long", (at(23, "I sleep until dawn."), at(19, "I stay on watch until midnight."), at(19, "I read until 9."), at(20, "I wait for two hours."), at(9, "I wait for Alice."), at(9, "Can we stay until noon?")) == (360, 0, 1260, 1320, None, None),
+          (at(23, "I sleep until dawn."), at(19, "I stay on watch until midnight."), at(19, "I read until 9."), at(20, "I wait for two hours.")))
+    night = {**st, "sidebar": {"mode": "player", "fields": ["scene.time", "scene.day"], "custom": []}, "tracker": {**tracker.blank(), "scene": {"day": "Day 1", "time": "23:30"}, "_clock": {"min": 1430, "day": "Day 1", "t": 3, "shown": "23:50"}},
+             "turns": [say("a"), say("b")]}
+    steward.keep_time(night, "I sleep until dawn.", {"scene": {"day": "Day 1"}, "_clock": {"min": 1410}}, "Grey light.")
+    check("time: sleeping until dawn makes it the next day at dawn", night["tracker"]["scene"]["day"] == "Day 2" and night["tracker"]["_clock"]["min"] == 360 and night["tracker"]["scene"]["time"] == "06:00", night["tracker"])
+    old = {"base_prompt": "", "turns": [say("\n\n".join(f"*The road goes on and on for mile {i} of the night.*" for i in range(6)) + "\n\n![](portrait:Alice/sad) \"Take it now, do not wait for the lights to go out.\"")]}
+    new = steward.fix_reply(old, "The rain starts again over the empty *black* parking lot tonight.\n\n![](portrait:Alice/sad)\n\"Take it now, do not wait for the lights to go out.\"")
+    check("italics stay the story's habit, and a line of speech is not said twice", new == "*The rain starts again over the empty black parking lot tonight.*", new)
+    check("the story's own point of view is said again at the end", 'is "I"' in steward.person_note({"base_prompt": "- First person, present tense. I am I."}) and "present tense" in steward.person_note({"base_prompt": "Second person, present tense."})
+          and not steward.person_note({"base_prompt": "A town."}) and not steward.person_note({"base_prompt": "First person.", "style": {"pov": "second"}}))
+    q = {**st, "tracker": {**tracker.blank(), "me": {}}}
+    new = steward.close_quests(q, "[SYSTEM NOTIFICATION] Quest updated: Chores. Objectives: 1) Run (done). 2) Clean up (done). Reward: 30 XP, Merit +1. Due: Day 2")
+    check("quests: nothing left to do means completed", new == "[SYSTEM NOTIFICATION] Quest completed: Chores. Reward: 30 XP, Merit +1.", new)
+    check("quests: one goal still open is only an update", "updated" in steward.close_quests(q, "[SYSTEM NOTIFICATION] Quest updated: Chores. Objectives: 1) Run (done). 2) Clean up. Reward: 30 XP."))
+    new = steward.fix_scraps("She stops.\n\n![](portrait:Joren/combat*\n\n</")
+    check("broken ends of a reply go", new == "She stops.", new)
+    check("items: kept unless something happens to them", not steward.lost("Fishing Rod", "I sit with my friends.", "The others laugh. My rod leans on the bench.") and steward.lost("Fishing Rod", "", "I hand the rod to Pell.") and steward.vague_item("P"))
+    pl = {**st, "sidebar": {"mode": "player", "fields": ["scene.place"], "custom": []}}
+    pp = {"scene": {"place": "Inside the mill, in dusty yellow light with a sleeping miller in the middle of the floor while Martha sweeps the steps; wheel stopped"}}
+    steward.short_place(pl, pp)
+    check("the place in the panel is a place, not a scene", pp["scene"]["place"] in ("Inside the mill", "Inside the mill, in dusty yellow light"), pp)
+    folk = {"cast": [{"name": "Alice Bell", "moods": {"normal 1": 1, "angry": 1}}, {"name": "Harbour Pilot", "generic": True, "moods": {"normal 1": 1}}, {"name": "Me", "player": True, "moods": {"normal": 1}}], "turns": []}
+    new = steward.add_portraits(folk, "\"Get out of my kitchen!\"\n\nAlice glares at me, furious.\n\nThe pilot nods. \"Move along.\"\n\n\"Who said that?\"")
+    check("portraits: added when the narrator forgot all of them", new.startswith("![](portrait:Alice Bell/angry)\n\"Get out") and "![](portrait:Harbour Pilot/normal 1)\nThe pilot nods." in new and new.count("](portrait:") == 2, new)
+    tale = "The bell rings twice and the whole yard falls in at once. " * 6
+    new = steward.drop_menu(tale + "\n\n*The question now is whether to help her or run. Either way, I need to move soon.*")
+    check("no list of choices at the end of a reply", new == tale.rstrip() and steward.drop_menu(tale + "\n\n\"What do you do?\" she asks.").endswith("she asks."), new[-80:])
+    again = "*The light won't last forever, the stores won't stay open, and whatever is coming is still out there somewhere.*"
+    new, n = __import__("app.localfix", fromlist=["x"]).drop_repeats("*" + tale.strip() + "*\n\n" + again.replace("somewhere.", "somewhere. Maria waves me over."), ["Rain.\n\n" + again])
+    check("repeats inside a paragraph in italics go too", n == 1 and new.endswith("*Maria waves me over.*"), (n, new[-90:]))
+    dl = {"opening": "> Day 1 | 4:40 PM | Harbour Road\n\nTraffic.", "turns": [say("> Day 1 | 4:52 PM | The Bakery\n\nBread cools.")]}
+    new = steward.fix_dateline(dl, "> Day 1 | 4:52 PM | Home\n\nThe lock clicks.")
+    mpt = clock.settings(dl)["minutes"]
+    check("date lines with a day number move on too", new.startswith("> Day 1 | " + steward.fmt12(16 * 60 + 52 + max(5, mpt)) + " | Home"), new)
+    big = {"cast": [{"name": f"Sailor{i} Vale{i}", "slug": f"r{i}", "moods": {m: 1 for m in ("angry 1", "fear", "normal 1", "smile 1")}, "generic": i % 2 == 0} for i in range(70)], "turns": [say("Sailor7 looks up.")]}
+    short = layered.pictures_now(big)
+    check("a big cast's picture list: the scene in full, the rest by name", len(short) < len(prompting.pictures_available(big)) and "Sailor7 Vale7: " in short and "by role (the role is the tag name): Sailor0 Vale0, Sailor2 Vale2" in short, (len(short), short[:300]))
+    new = steward.drop_echoes({"turns": [say("*Bram straightens his posture.*")]}, "*I breathe hard. The mud dries on my sleeves while the crew waits for the tide.*\n\n*Bram straightens his posture.*\n\n\"Answer the question.\"\n\n*I breathe hard.*\n\n*Her voice is flat:*\n\n\"Now.\"")
+    check("the same sentence is not told again and again", new == "*I breathe hard. The mud dries on my sleeves while the crew waits for the tide.*\n\n\"Answer the question.\"\n\n*Her voice is flat:*\n\n\"Now.\"", new)
+    f_day = [{"id": "scene.day_2", "label": "Day", "kind": "number"}, {"id": "me.xp", "label": "XP", "kind": "number"}]
+    got, left = tracker.read_labeled(f_day, "Rain.\n\n[SYSTEM NOTIFICATION] Day: 3   Lives: 3   XP: 5/50")
+    check("the first value of a status line is read too", got["scene"] == {"day_2": "3"} and not left, got)
+    check("notifications in code quotes count", steward._gain("XP", steward._award_lines({"tracker": {}}, "`[SYSTEM NOTIFICATION] XP +5: Morning Chores.`")) == 5 and bool(tracker._QUEST_LINE.match("`[SYSTEM NOTIFICATION] Quest started: Chores. Objectives: 1) Run.`")))
+    low = {"base_prompt": "`[SYSTEM NOTIFICATION] Day: 1   Lives: 3   Level: 1   XP: 0/50   Grit: 8   Merit: 0`", "turns": [], "tracker": {**tracker.blank(), "me": {"merit": 4}, "scene": {"day": 2}},
+           "sidebar": {"mode": "player", "fields": [], "custom": [{"id": "scene.day", "label": "Day", "kind": "number"}, *[{"id": f"me.{k.lower()}", "label": k, "kind": "number"} for k in ("Lives", "Level", "XP", "Grit", "Merit")]]}}
+    new = steward.whole_status(low, "Go.\n\n**Lives: 3**\n\n**Level: 1**\n\n**XP: 0**\n\n**Grit: 8**\n\nRun!\n\n`[SYSTEM NOTIFICATION] Crew: 4   Lives: 3   Level: 1   XP: 0/50   Grit: 8`")
+    check("a status line with a value missing is made whole", new == "Go.\n\nRun!\n\n[SYSTEM NOTIFICATION] Day: 2   Lives: 3   Level: 1   XP: 0/50   Grit: 8   Merit: 4", new)
+    low["tracker"]["me"]["grit"] = 8
+    low["sidebar"]["custom"][1].update(kind="slider", max=3)
+    low["sidebar"]["custom"][3]["levels"] = [50, 150]
+    check("the level fits the XP", "Level: 1   XP: 40/50" in (new := steward.whole_status(low, "[SYSTEM NOTIFICATION] Day: 2   Lives: 3   Level: 2   XP: 40/50   Grit: 8   Merit: 4")), new)
+    new = steward.whole_status(low, "Go.")
+    check("a status line that is missing is written", new == "Go.\n\n[SYSTEM NOTIFICATION] Day: 2   Lives: 3   Level: 1   XP: 0/50   Grit: 8   Merit: 4", new)
+    new = steward.fix_scraps("Steady.\n\n[SIDE PANEL] {\"me\": {\"crew\": \"none\"}}\n\n[STATE] Day: 1   XP: 0\", \"hp\": [25, 25], \"inventory\": [\"Grey\"]}\n\n[](portrait:Venn/normal) \"Hold.\"")
+    check("raw notes copied into the story go", new == "Steady.\n\n![](portrait:Venn/normal) \"Hold.\"", new)
+    me = {"base_prompt": "First person, present tense. Never decide {user}'s words or actions.", "turns": [ask("I look at Kesh.")]}
+    told = "The yard is loud and cold. " * 50 + "\n\nTemi tilts her head. \"Is it enough?\"\n\n\"I think so,\" I say.\n\nShe nods."
+    new = steward.end_at_question(me, told)
+    check("a question to the player stays open", new.endswith("\"Is it enough?\""), new[-80:])
+    new = steward.drop_move({"turns": [ask("I sleep until the morning call.")]}, "*I sleep until the morning call.*\n\nA horn.\n\nBoots.\n\nMila is up.")
+    check("the move is not written out again", new == "A horn.\n\nBoots.\n\nMila is up.", new)
+    rent = {"base_prompt": "Begin every reply with a line: `Weekday, Month Day · H:MM AM/PM · Place`.", "turns": [say("Monday, October 12 · 6:15 PM · Hallway\n\nHi."), ask("I sleep until 7:30.")]}
+    new = steward.fix_dateline(rent, "Monday evening · 6:45 PM → Tuesday morning · 7:30 AM · Bedroom\n\nSun.")
+    check("a date line with two times says where the story is now", new.startswith("Tuesday, October 13 · 7:30 AM · Bedroom\n"), new)
+    new = steward.fix_dateline(rent, "Monday, October 12 · 6:20 PM → 6:45 PM · Hallway\n\nHi.")
+    check("a date line with a range keeps its end, once", new.startswith("Monday, October 12 · 6:45 PM · Hallway\n\nHi"), new)
+    new = steward.drop_menu((tale * 3).rstrip() + "\n\nI stand there with my choices: go home, stay, or run for the farm. A door bangs.\n\nI could leave now. Or I could wait here.\n\nThe question is what \"need\" means today.")
+    check("no list of choices in the last lines either", new == (tale * 3).rstrip() + "\n\nA door bangs.", new[-120:])
+    late = {"clock": {"mode": "on", "start": "17:00", "minutes": 20}, "tracker": {**tracker.blank(), "_clock": {"min": 1212, "day": "", "t": 1, "shown": None}},
+            "turns": [say("The kettle whistles in my pocket. Curfew starting at eight o'clock tonight.", before={"tracker": {"_clock": {"min": 1060, "day": ""}}}), ask("Go"), say("Cars pass. The kettle whistles in my hand."), ask("Go"), say("A dog. The kettle whistles in my coat."), ask("Go")]}
+    check("a curfew that has passed is past", "curfew (8:00 PM) is past: it began 12 minutes ago" in steward.due_note(late), steward.due_note(late))
+    check("a worn phrase is not used again", "the kettle whistles in" in steward.worn_note(late), steward.worn_note(late))
+    new = steward.drop_menu(tale * 3 + "\n\nWhat did I say to them?")
+    check("nor in a story told in the past tense", new.rstrip() == (tale * 3).rstrip(), new[-60:])
+    new = steward.fix_dateline({**rent, "turns": [rent["turns"][0], ask("I go back to the living room and wave.")]}, "Tessa looks up.")
+    check("the date line goes where the move goes", "· Living Room" in new.split("\n")[0], new)
+    check("the model's notes to itself are taken out", steward.drop_asides("Level up. (Note: the player has used 2 points.)\nWait, no, the app says 3.\nRain.").split() == ["Level", "up.", "Rain."])
+
+    days = [say("", before={"tracker": {"scene": {"day": d}}}) for d in ("", "Monday, October 12", "Monday, October 12")]
+    st = {"base_prompt": "", "sidebar": {"mode": "player", "fields": ["scene.day"], "custom": []}, "tracker": {**tracker.blank(), "scene": {"day": "Tuesday, October 13"}}, "turns": days}
+    check("a date is not a day count: October 13 is the story's second day", clock.day_number(st) == 2 and clock.plain_day("Day 13") == 13)
+    st["beats"] = {**beats.default(), "items": [beats.clean_item({"id": "a-1", "title": "One", "text": "x", "field": "scene.day", "value": "1"}), {**beats.clean_item({"id": "a-2", "title": "Two", "text": "Two happens", "field": "scene.day", "value": "2"}), "after": "a1"},
+                                              beats.clean_item({"id": "a-7", "title": "Week", "text": "Week over", "field": "scene.day", "value": "7"})]}
+    st["beats"]["items"][0]["fired"] = 1
+    note = beats.prepare(st, 5)
+    check("story events: an old broken link is mended and day events go by the story's days", "DUE NOW" in note and "Two happens" in note and "Week over" not in note, note[-300:])
+
+
+def test_restart():
+    sid = new_story_for_restart()
+    s = call("POST", f"/api/stories/{sid}/restart", json={"title": "Again"})["story"]
+    check("a restarted story starts with what the character carried at first", [i["name"] for i in s["inventory"]["items"]] == ["Phone"], s["inventory"])
+
+
+def new_story_for_restart():
+    sid = call("POST", "/api/stories", json={"title": "Restart me", "base_prompt": "A town."})["id"]
+    s = store.load_story(sid)
+    item = lambda n: {"name": n, "qty": 1, "effect": "", "equipped": False}
+    s["inventory"] = {**s.get("inventory", {}), "on": True, "items": [item("Phone"), item("Loot")]}
+    s["turns"] = [{"role": "user", "text": "Hi"}, {"role": "assistant", "text": "Hello.", "before": {"inventory": {"on": True, "items": [item("Phone")], "last": {}}}}]
+    store.save_story(s)
+    return sid
+
+
+def test_menus():
+    """Menu commands ("Quests", "Status", "Shop") with a local narrator (app/menus.py)."""
+    from app import beats, menus, steward
+    cfg = store.load_config()
+    saved = json.loads(json.dumps(cfg))
+    cfg["providers"] = cfg["providers"] + [{"id": "local", "type": "ollama", "name": "Pretend Ollama", "base_url": "http://127.0.0.1:9", "api_key": ""}]
+    cfg.update(num_ctx=8192, max_tokens=1500, local_mode=True, memory_pick="words", ctx_auto=False)
+    store.save_config(cfg)
+    sid = new_story("Menus", "A keep.\n\n=====\nCHAPTER 9: Player Commands (answer only when asked; commands cost no game time)\n=====\n\n• Quests: active quests with rewards\n"
+                    "• Crew (also \"View crew\") – List the crew\n• Shop – Show upgrades with costs\n• Map: places\n\n=====\nCHAPTER 10: Pictures\n=====\n\n• Style: none")
+    s = story(sid)
+    s["sidebar"] = {"mode": "player", "fields": ["scene.place"], "schema": None, "editable": True, "custom": [
+        {"id": "me.quest_log", "label": "Quest log", "kind": "quests", "custom": True}, {"id": "me.skills", "label": "Skills", "kind": "text", "custom": True, "start": "Haggle 2 | Dash"},
+        {"id": "me.level", "label": "Level", "kind": "number", "custom": True, "start": "3"}, {"id": "me.hp", "label": "HP", "kind": "text", "custom": True, "start": "40/45"},
+        {"id": "chars.bond", "label": "Bond", "kind": "slider", "custom": True, "min": -100, "max": 100}, {"id": "chars.plot", "label": "Plot", "kind": "text", "custom": True, "hidden": True}]}
+    s["lore"] = {"on": True, "items": [{"id": "l1", "title": "Skills", "keys": [], "text": "- Haggle: lowers prices.\n- Dash: 5 MP.", "always": False, "on": True, "priority": 5}]}
+    s["commands"] = [{"label": "Quests", "kind": "send", "text": "Quests"}, {"label": "Bank", "kind": "send", "text": "Bank"}, {"label": "Wait", "kind": "send", "text": "I wait."}]
+    ask = lambda t: {"role": "user", "text": t}
+    say = lambda t: {"role": "assistant", "text": t}
+    s["turns"] = [ask("I wake."), say("Dawn.\n\n[QUEST UPDATE]\nGet Ready: ACTIVE\n• Wash (0/1)\n• Eat (0/1)\nReward: +10 XP"), ask("I wash."), say("Water.\n\n[QUEST PROGRESS]\n• Wash (1/1) ✓\n\nActive effects:\n- Clean"),
+                  ask("I go."), say("The gate.\n\n[QUEST COMPLETED]\n\n• Eat (1/1) ✓\n\n[DAILY QUEST UPDATED: Market Day]\n*Objective 1/5: Reach the gate.*\n*New Objective added: [OPTIONAL] Smile.*"),
+                  ask("I look."), say("Stone.\n\n[QUEST PROGRESS]\n[Market Day: 1/5 - Reach the gate (COMPLETED)]\n[Market Day: 2/5 - Smile (IN PROGRESS)]")]
+    s["tracker"] = {**tracker.blank(), "chars": {"Mara": {"bond": 40, "plot": "SECRET"}, "Devin": {"bond": 0}}}
+    s["tracker"]["scene"]["place"] = "Gate"
+    store.save_story(s)
+    s = story(sid)
+    log = steward.quest_log(s)
+    check("quests printed as windows are read", [q["name"] for q in log] == ["Market Day"] and [(o["text"], o["done"]) for o in log[0]["objectives"]] == [("Reach the gate", True), ("Smile", False)], log)
+    check("a finished quest window closes its quest", steward.read_quests(s, "[QUEST COMPLETED: Market Day]\n*Reward: +5 XP*", log)[1][0]["status"] == "completed")
+    f = lambda t, fr="": (menus.find(s, t, fr) or {}).get("name")
+    check("commands are recognised", [f(x) for x in ("Quests", "quests.", "Show my quests", "View crew", "Shop", "Bank")] == ["quests", "quests", "quests", "view crew", "shop", "bank"], [f(x) for x in ("Quests", "quests.", "Show my quests", "View crew", "Shop", "Bank")])
+    check("moves and speech are not commands", not any(f(x) for x in ("I wait.", "I open the map and run", '"Quests"', "Mara", "Style", "Wait")) and f("Quests", "say") is None)
+    for prov in ("local", "fake"):
+        call("PUT", f"/api/stories/{sid}/models", json={"story": {"provider": prov, "model": "m"}, "small": {"provider": prov, "model": "m"}, "recaps": {"provider": prov, "model": "m"}})
+        file, n = json.dumps(story(sid), sort_keys=True), len(ASKED)
+        out = client.post(f"/api/stories/{sid}/turn", json={"text": "Quests"}).text
+        if prov == "local":
+            check("Quests is shown by the app, with no AI call", len(ASKED) == n and '"menu"' in out and "Market Day" in out, out[-300:])
+            check("Quests leaves the story as it was", json.dumps(story(sid), sort_keys=True) == file)
+            for w, want in (("Skills", "Haggle 2: lowers prices."), ("Map", "Gate (you are here)"), ("Status", "40/45"), ("Relationships", "Bond 40")):
+                text = client.post(f"/api/stories/{sid}/turn", json={"text": w}).text
+                check(f"{w} is shown by the app", len(ASKED) == n and want in text and "SECRET" not in text, text[-300:])
+            old, REPLY[0] = REPLY[0], "[SHOP]\n- Rope: 5\n- Lamp: 9"
+            before = json.dumps(story(sid)["tracker"], sort_keys=True)
+            for _ in (1, 2):
+                client.post(f"/api/stories/{sid}/turn", json={"text": "Shop"})
+            REPLY[0] = old
+            last, s2 = ASKED[-1][1][-1]["content"], story(sid)
+            check("a list only the narrator knows is asked for as a list", "MENU COMMAND" in last and "Show upgrades with costs" in last and "Write the next part of the story" not in last, last[-500:])
+            check("the same list can be shown twice, whole", [t["text"] for t in s2["turns"][-3::2]] == ["[SHOP]\n- Rope: 5\n- Lamp: 9"] * 2, s2["turns"][-3:])
+            check("a list changes no tracker", json.dumps(s2["tracker"], sort_keys=True) == before)
+            due = beats.clean_item({"id": "n1", "title": "Bell", "text": "A bell rings.", "field": "next"})
+            s2["beats"], n_moves = {**beats.default(), "items": [due]}, beats.moves(s2)
+            s2["tracker"]["_spent"] = [{"id": "me.level", "n": 1, "label": "Level"}]
+            store.save_story(s2)
+            client.post(f"/api/stories/{sid}/turn", json={"text": "Shop"})
+            s3 = story(sid)
+            check("a list uses up no story event, no spent points and no move", "A bell rings." not in ASKED[-1][1][-1]["content"] and s3["beats"]["items"][0].get("fired") is None and s3["tracker"].get("_spent") and beats.moves(s3) == n_moves, s3["beats"])
+            s3["tracker"].pop("_spent")
+            store.save_story(s3)
+            client.post(f"/api/stories/{sid}/turn", json={"text": "I buy the rope."})
+            check("the next move is a story move again", "MENU COMMAND" not in ASKED[-1][1][-1]["content"] and "I buy the rope." in ASKED[-1][1][-1]["content"])
+            check("and the story event comes with it", "A bell rings." in ASKED[-1][1][-1]["content"])
+        else:
+            check("an online narrator still answers by itself", len(ASKED) == n + 1 and '"t": "menu"' not in out, (len(ASKED) - n, out[:300]))
+    store.save_config(saved)
+
+
 TESTS = [("The code", test_code), ("Page and server match", test_page_calls), ("Saving", test_saving), ("Story turns", test_turns),
          ("Pictures and the picture bin", test_pictures), ("Backups", test_backups), ("World clock", test_clock),
          ("Draw sets", test_draw_sets), ("Story warnings", test_warnings), ("Local models' window", test_local_models),
@@ -1491,7 +1795,8 @@ TESTS = [("The code", test_code), ("Page and server match", test_page_calls), ("
          ("Character cards", test_cards), ("Hidden data in story packages", test_pack_hidden), ("Welcome guide", test_welcome),
          ("Local-only play", test_layered), ("Local models", test_local_learning), ("Making up characters", test_invent),
          ("Video", test_video), ("Refused requests", test_refusals), ("Stat points", test_stat_points),
-         ("Settings of one story", test_story_settings)]
+         ("Settings of one story", test_story_settings), ("Side panel tabs", test_panel_tabs),
+         ("Bookkeeping for local models", test_steward), ("Menu commands in local play", test_menus), ("Restarting a story", test_restart)]
 
 
 def run() -> int:

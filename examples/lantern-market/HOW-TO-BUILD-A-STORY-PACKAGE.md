@@ -24,6 +24,7 @@ The quickest way to make your own: import the example, change each part in the a
 | Rules | What the narrator must enforce, and the hidden truth with when it may be revealed. | "The truth (secret until discovered): a collector called the Hollow Patron…" |
 | Writing style | Person and tense, reply length, tone, how dialogue looks. | "Second person, present tense… 250 to 450 words… cosy but uneasy." |
 | Status line (optional) | One line of `Label: value` pairs printed at the end of every reply. | `[MARKET] Night: 1   Coins: 12   Lanterns: 3/10   Reputation: Newcomer   Level: 1   XP: 0/50` |
+| Player commands (optional) | One-word menu commands and what each one lists, under a heading with the word *Commands*. No time passes when the player uses one. | "**Quests**: the open quests with their objectives, rewards and deadlines" |
 | Quests (optional) | When to give quests and the exact line format. | `[QUEST] Started: … Objectives: 1) … 2) … Reward: 40 XP, 5 coins.` |
 
 **For best results**
@@ -119,6 +120,8 @@ Choose **I choose the fields**, then add one tracker per label in your status li
 | Quests | Quest log | fills itself from the `[QUEST]` lines |
 
 Values printed as `Label: value` are read for free, without an extra AI call.
+
+**Tabs.** On the same page, *Tabs* → *This story's own tabs* chooses the tabs of the side panel: tick, rename and move the usual ones, pick what each shows, or make your own with **＋ Make a tab**. The example adds a **Market** tab with the clock, three trackers and a text with the market's laws. The layout and the texts travel in the package, so do not leave private notes in a tab you share. Players can change the tabs in their own game, and *Update from a package* keeps the tabs they arranged.
 
 ### XP and level scaling (optional)
 
@@ -219,12 +222,14 @@ Besides the parts above, a package can ship all of these (the Lantern Market use
 | Part | Where it lives in the app | What the example does |
 |---|---|---|
 | **Alternate openings** | 📝 Story → Story → Story start → Alternate openings (up to 6) | Three ways to begin: the Lily Raft, the Drowned Archive, a late arrival. The player picks before the first move. |
-| **Story beats** | 📝 Story → Beats | Ten beats: by move count (`turn`), by Night, by the Lanterns count, two that fire only for the road taken (`Route`), two timed by the world clock (midnight and 04:30) and one that follows an earlier beat. If you write `story.json` by hand, use beat ids made of letters and numbers only, or a following beat cannot find the one it follows. |
+| **Story beats** | 📝 Story → Beats | Ten beats: by move count (`turn`), by Night, by the Lanterns count, two that fire only for the road taken (`Route`), two timed by the world clock (midnight and 04:30) and one that follows an earlier beat. If you write `story.json` by hand, use beat ids made of letters and numbers only, so that a following beat is sure to find the one it follows. |
 | **Lore** | 🧰 tools panel → 📚 Lore library | Nine entries sent only when a trigger word appears; one tone entry is always sent. |
 | **World clock** | 📝 Story → ⚙ Story settings → World and dice → World clock | On, starts at 20:00, 20 minutes per reply. |
 | **Dice** | 🎲 in the ⚡ Quick window | Automatic rolls on, medium difficulty, against four stat trackers. |
-| **Command buttons** | 📝 Story → ⚙ Story settings → Command buttons | Five buttons: two that send, one that opens the input box, one that opens the stat-points window. |
-| **Trackers with a start value, a point pool and a counter** | 📝 Story → ⚙ Story settings → Side panel | Stats with starting values, a Points tracker that is spent on the stats, a "Night turn" counter, a Route choice and a per-character Trust slider. |
+| **Command buttons** | 📝 Story → ⚙ Story settings → Command buttons | Seven buttons: three that send a move, one that fills the input box for you to finish, two menu commands (*Quests* and *Status*) and one that opens the stat-points window. |
+| **Trackers with a start value, a point pool and a counter** | 📝 Story → ⚙ Story settings → Side panel | Stats with starting values, a Points tracker that is spent on the stats, a "Night turn" counter, a Route choice, and a Trust slider and a Mood text for each character. |
+| **Side panel tabs** | 📝 Story → ⚙ Story settings → Side panel → Tabs | The usual five tabs and a *Market* tab of its own, with a text. |
+| **Player commands** | The story prompt | Three menu commands: *Quests*, *Status* and *Rumours*. |
 | **Inventory** | 🧰 tools panel → 🎒 Inventory | On, with four starting items. |
 | **Generic characters** | 🧰 Cast → Cast tools → Generic characters… | Three throwaway characters shown as one card. |
 | **A character with no picture** | 🧰 Cast → click a character → Images | Pim, so you can try drawing a face (pick from 4). |

@@ -28,7 +28,7 @@ those, from the memory summary's numbered events and from the one-line digests o
 import math
 import re
 
-from . import clock, inventory, localfix, lore, prompting, store, tracker
+from . import clock, inventory, localfix, lore, menus, prompting, steward, store, tracker
 
 AVATAR_SHORT = 200         # what the Avatar's short version aims at (the box takes a little more)
 AVATAR_SHORT_MAX = 300
@@ -104,7 +104,7 @@ def quest_reminder(story: dict) -> str:
     if new:
         bits.append(f"the moment someone asks the player for help or a goal becomes clear that is not in the quest log yet, print its line on its own, in this form: {_cut(new, 260)}")
     if end and log:
-        bits.append(f"when this reply finishes a quest ({'; '.join(log[:4])}), print: {_cut(end, 160)}")
+        bits.append(f"only when the last open objective of a quest ({'; '.join(log[:4])}) has really been done in the story, print: {_cut(end, 160)}")
     return ("[QUEST LINES: " + "; ".join(bits) + ". These are only examples of the form: use this story's real names and numbers, never repeat a quest that is already in the log"
             + (" (" + "; ".join(log[:4]) + ")" if log else "") + ", and print none when nothing like that happens.]") if bits else ""
 
@@ -148,7 +148,7 @@ def length_rule(story: dict, cfg: dict | None = None) -> str:
 def _overrun(story: dict) -> str:
     """Small models copy the length of what they last wrote, so one long reply makes the next ones longer still. Say so when it starts."""
     want = length_target(story)
-    last = next((x for x in reversed(story.get("turns") or []) if x.get("role") == "assistant"), None)
+    last = next((x for x in reversed(story.get("turns") or []) if x.get("role") == "assistant" and not x.get("quiet")), None)
     n = localfix.story_words(last["text"]) if last and want else 0
     return f" Your last reply ran to {round(n, -1)} words, which is too long for this story: stop after about {want[0]}, without padding or going over old ground." if want and n > 1.5 * want[0] else ""
 
@@ -162,9 +162,13 @@ def reply_tokens(story: dict) -> int:
 MOVE_HEAD = "=== THE PLAYER'S MOVE (this is what your reply answers) ==="
 APP_NOTES_HEAD = ("[Notes from the app for this move. They are background, not the player's move: follow them while you narrate what the player's move "
                   "above leads to; do not make the reply about them.]")
+VOICE_REMINDER = ("[Now write the narrator's reply to the player's move: \"{move}\". The player has said and done exactly that, all of it; it happens now, this turn. Show it in a sentence at most and "
+                  "write what comes of it: what the others say and do, what changes. Add no speech, thoughts or decisions for the player's character: no \"I say\" or \"you ask\" beyond the move, and when someone puts a question to the player's character, leave it open for the player to answer.{clock} The notes, state and world notes in this "
+                  "message are background: system windows, stats, quests and world notes may appear only around the action, never in place of it. Do not ask whether to go ahead.{length}]")
 REMINDER = ("[Now write the narrator's reply to the player's move: \"{move}\". Show the player character actually doing it in the story, this turn, and what "
             "happens because of it. When the move has several parts, carry out all of them, through to the last.{clock} The notes, state and world notes in this message are background: system windows, stats, quests and world notes may appear only around the action, "
             "never in place of it, and do not stop just short of it or ask whether to go ahead.{length}]")
+QUIET_END = "[Answer that message now, and only that, as the app's instructions above say. Do not continue the story.]"
 AGAIN_NOTE = ("The player asked for this same action last turn, and the last reply did not carry it out (it led up to it, or talked about it instead). "
               "Do it now: narrate the action itself, start to finish, and its result.")
 _STOPWORDS = set("a an the and or but of to in on at for with from by as is was were be been it its this that i me my you your we our so if not just "
@@ -192,7 +196,14 @@ TURN_NOTE = ("[Narrator's turn. The player's move comes next. Write the next par
 def _clock_now(story: dict) -> str:
     m = clock.current(story) if clock.is_on(story) else None
     t = clock.fmt(m) if m is not None else ""
-    return f" The story's clock says {t} now; any time or bell you mention must agree with it." if t else ""
+    move = next((x.get("text") or "" for x in reversed(story.get("turns") or []) if x.get("role") == "user"), "") if (story.get("turns") or [{}])[-1].get("role") == "user" else ""
+    goal = steward.skip_to(story, move)
+    if goal is not None and t:
+        return f" The story's clock says {t} now, and the move carries the story on to {steward.fmt12(goal)}{' the next day' if goal <= m else ''}: get there in this reply, and leave it there."
+    light = steward.daylight(story)
+    if light:
+        t += f" and {light}"
+    return f" The story's clock says {t} now; any time or bell you mention must agree with it.{steward.due_note(story)}" if t else ""
 
 
 def caps(cfg: dict, lean: int = 0) -> dict:
@@ -562,6 +573,34 @@ def shorten_reply(text: str, keep: int) -> str:
     return "(…the start of this reply is left out to fit the model's window…)\n\n" + (tail[m.end():] if m and m.end() < len(tail) // 2 else tail).lstrip()
 
 
+PICS_SHORT = 2400       # characters: a picture list up to this size is sent as it is
+
+
+def pictures_now(story: dict) -> str:
+    """The list of pictures for this move. A big cast's full list (every mood and outfit of everyone) can be longer than the last three replies together, and a small
+    window has to leave those out to fit it. So: the people who are in the scene with all they have, and everyone else by name."""
+    full = prompting.pictures_available({**story, "pics_snap": None})
+    if len(full) <= PICS_SHORT:
+        return full
+    recent = " ".join([t.get("text") or "" for t in (story.get("turns") or [])[-5:]] or [str(story.get("opening") or "")[-3000:]])
+
+    def here(c: dict) -> bool:
+        names = [c.get("name") or "", *[a for a in c.get("aka") or [] if isinstance(a, str)]]
+        if not c.get("generic"):
+            names += [w for w in names[0].split() if len(w) > 2 and w[0].isupper()]
+        return any(n and re.search(rf"\b{re.escape(n)}\b", recent) for n in names)
+    cast = story.get("cast") or []
+    near = [c for c in cast if c.get("player") or here(c)]
+    rest = [c for c in cast if c not in near and c.get("moods") and c.get("name")]
+    short = prompting.pictures_available({**story, "pics_snap": None, "cast": near})
+    groups: dict[tuple, list[str]] = {}
+    for c in rest:
+        groups.setdefault((bool(c.get("generic")), tuple(sorted(c["moods"])[:12])), []).append(c["name"])
+    more = [("Unnamed people, by role (the role is the tag name): " if g else "Not in the scene now: ") + ", ".join(names) + ": " + ", ".join(moods) for (g, moods), names in groups.items()]
+    new = "\n".join([short or "[PICTURES AVAILABLE NOW, for the narrator only]", *more])
+    return new if len(new) < len(full) else full
+
+
 # ---------------- the whole request ----------------
 def notes_layer(story: dict) -> str:
     """Layer 9: the player's standing notes and pinned facts, in a <system_note> tag."""
@@ -580,6 +619,8 @@ def build(story: dict, cfg: dict | None = None, turn_notes: str = "", picks: lis
     `lean` 1 or 2 sends smaller layers, for a story prompt that would otherwise not fit the window at all."""
     cfg = cfg if cfg is not None else store.load_config()
     c = caps(cfg, lean)
+    if steady and story.get("narrator_acts") and steward.forbids_player_voice(story):
+        story = {**story, "narrator_acts": False}          # "you may decide some of the character's words, as the story prompt allows", over a prompt that allows none, only confuses a small model
     rules, drawn = prompting.engine_rules(story)
     name = prompting.player_name(story)
     head = [story_prompt(story)]
@@ -600,11 +641,11 @@ def build(story: dict, cfg: dict | None = None, turn_notes: str = "", picks: lis
     steady_notes = [n for n in (localfix.repeat_note(story), "" if length_target(story) else localfix.length_note(story)) if n] if steady else []   # a length target replaces the drift note
     # The whole picture list every move: this prompt has no cached main list (the classic prompt's pics_snap copy), so an update alone would leave
     # the narrator not knowing who has which moods or which places have pictures, and it would write no picture tags at all.
-    pics = [x for x in (prompting.pictures_available({**story, "pics_snap": None}), prompting.picture_reminder(story)) if x]
+    pics = [x for x in (pictures_now(story), prompting.picture_reminder(story)) if x]
     if lean:
         pics = [_near_pictures(story, x) if lean > 1 else x for x in pics]
     move = last["content"].strip()
-    app_notes = "\n\n".join(x for x in (repeat_move_note(story), turn_notes.strip(), *steady_notes) if x)
+    app_notes = "\n\n".join(x for x in (repeat_move_note(story), steward.notes(story) if steady else "", turn_notes.strip(), *steady_notes) if x)
     lt = asked_length(story, cfg)
     final = [
         "\n".join(x for x in (TURN_NOTE, length_rule(story, cfg)) if x),                    # 5
@@ -616,8 +657,11 @@ def build(story: dict, cfg: dict | None = None, turn_notes: str = "", picks: lis
         lore_repeat(story, c["lore_repeat"]),                                           # 10
         quest_reminder(story),
         prompting.voice_reminder(story),
-        (REMINDER.format(move=_cut(" ".join(move.split()), 400), clock=_clock_now(story), length=f" About {lt[0]} words, {lt[1]} paragraphs." if lt else "") if move and not move.startswith("(") else ""),   # a last line, so the reply answers the move
+        ((VOICE_REMINDER if steady and steward.forbids_player_voice(story) else REMINDER).format(move=_cut(" ".join(move.split()), 400), clock=_clock_now(story), length=(steward.closing(story) if steady else "") + (f" About {lt[0]} words, {lt[1]} paragraphs." if lt else "")) if move and not move.startswith("(") else ""),   # a last line, so the reply answers the move
     ]
+    if menus.quiet(story):                     # a menu command or a word to the author: the same knowledge, but nothing that asks for the next part of the story
+        final = [hist, memory_layer(pool, picks, c["memory_entry"]), notes_layer(story), lore_repeat(story, c["lore_repeat"]),
+                 "[The app's instructions for this message]\n" + turn_notes.strip(), "=== THE PLAYER'S MESSAGE ===\n" + (move or "(nothing)"), QUIET_END]
     messages.append({"role": "user", "content": "\n\n".join(p for p in final if p)})
     sub = lambda t: t.replace("{{user}}", name).replace("{user}", name)
     return [{"text": sub(system), "cache": True}], [{**m, "content": sub(m["content"])} for m in messages]

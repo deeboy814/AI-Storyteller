@@ -5,7 +5,7 @@ import re
 
 # "Label: value" pairs separated by two or more spaces (the status line the story prompt asks for)
 _PAIR = re.compile(r"([A-Za-z][A-Za-z' ]{0,24}?):\s*(\S[^\n]*?)(?=\s{2,}[A-Za-z][A-Za-z' ]{0,24}?:|\s*$)")
-_NOTE = re.compile(r"^[ \t>*_]*\[(?:SYSTEM[ _-]*)?NOTIFICATION\][ \t*_]*(.+?)[ \t*_]*$", re.IGNORECASE | re.MULTILINE)
+_NOTE = re.compile(r"^[ \t>*_`]*\[(?:SYSTEM[ _-]*)?NOTIFICATION\][ \t*_`]*(.+?)[ \t*_`]*$", re.IGNORECASE | re.MULTILINE)
 _NUM = re.compile(r"-?\d+(?:\.\d+)?")
 
 
